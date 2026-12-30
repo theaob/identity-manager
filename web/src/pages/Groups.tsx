@@ -1,7 +1,11 @@
 import AddIcon from '@mui/icons-material/Add'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
+import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import CloseIcon from '@mui/icons-material/Close'
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
+import SubdirectoryArrowRightIcon from '@mui/icons-material/SubdirectoryArrowRight'
 import Autocomplete from '@mui/material/Autocomplete'
+import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import IconButton from '@mui/material/IconButton'
 import List from '@mui/material/List'
@@ -17,7 +21,8 @@ import TableRow from '@mui/material/TableRow'
 import TextField from '@mui/material/TextField'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
-import { useDeferredValue, useState } from 'react'
+import visuallyHidden from '@mui/utils/visuallyHidden'
+import { Fragment, useDeferredValue, useMemo, useState, type ReactNode } from 'react'
 import { Link as RouterLink, useNavigate, useParams } from 'react-router'
 import { api, type GroupDetail, type GroupRef, type GroupSummary, type User } from '../api'
 import { useSession } from '../App'
@@ -35,7 +40,11 @@ export function GroupsPage() {
   const [text, setText] = useState('')
   const [creating, setCreating] = useState(false)
   const q = useDeferredValue(text)
-  const { data, error } = useLoad(() => api<GroupSummary[]>('GET', `/groups?${new URLSearchParams({ q })}`), [q])
+  const { data, error } = useLoad(
+    async () => ({ searched: q.trim() !== '', groups: await api<GroupSummary[]>('GET', `/groups?${new URLSearchParams({ q })}`) }),
+    [q],
+  )
+  const tree = useGroupTree(data?.groups)
   return (
     <>
       <PageTitle title="Groups">
@@ -49,8 +58,8 @@ export function GroupsPage() {
       <ErrorNotice error={error} />
       {!data ? (
         !error && <Loading />
-      ) : data.length === 0 ? (
-        <Muted>{q ? 'No groups match.' : 'No groups yet. Groups will decide which applications people can open.'}</Muted>
+      ) : data.groups.length === 0 ? (
+        <Muted>{data.searched ? 'No groups match.' : 'No groups yet. Groups will decide which applications people can open.'}</Muted>
       ) : (
         <TableContainer component={Paper} variant="outlined">
           <Table aria-label="Groups">
@@ -59,20 +68,18 @@ export function GroupsPage() {
                 <TableCell>Name</TableCell>
                 <TableCell sx={WIDE_ONLY}>Description</TableCell>
                 <TableCell align="right">Users</TableCell>
-                <TableCell align="right">Groups inside</TableCell>
+                <TableCell align="right" sx={WIDE_ONLY}>Groups inside</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
-              {data.map((group) => (
-                <TableRow key={group.id} hover>
-                  <TableCell>
-                    <PageLink to={`/groups/${group.id}`}>{group.name}</PageLink>
-                  </TableCell>
-                  <TableCell sx={{ ...WIDE_ONLY, overflowWrap: 'anywhere' }}>{group.description}</TableCell>
-                  <TableCell align="right">{group.userCount}</TableCell>
-                  <TableCell align="right">{group.childCount}</TableCell>
-                </TableRow>
-              ))}
+              {data.searched
+                ? data.groups.map((group) => (
+                    <GroupRow key={group.id} group={group}>
+                      <PageLink to={`/groups/${group.id}`}>{group.name}</PageLink>
+                      <Inside parents={group.parents} />
+                    </GroupRow>
+                  ))
+                : tree.rows.map((row) => <TreeRow key={row.path} row={row} onToggle={() => tree.toggle(row.path)} />)}
             </TableBody>
           </Table>
         </TableContainer>
@@ -87,6 +94,106 @@ export function GroupsPage() {
         />
       )}
     </>
+  )
+}
+
+interface GroupTreeRow {
+  group: GroupSummary
+  /** The ids from the top down to this group. A group inside several others has one row, and so one path, in each. */
+  path: string
+  depth: number
+  parent?: GroupSummary
+  open: boolean
+}
+
+const NO_GROUPS: GroupSummary[] = []
+
+/** Puts each group below the groups that contain it. */
+function useGroupTree(groups: GroupSummary[] = NO_GROUPS) {
+  const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set())
+  const toggle = (path: string) =>
+    setToggled((old) => {
+      const next = new Set(old)
+      if (!next.delete(path)) next.add(path)
+      return next
+    })
+  const rows = useMemo(() => {
+    const children = new Map<string, GroupSummary[]>()
+    for (const group of groups) for (const parent of group.parents) children.set(parent.id, [...(children.get(parent.id) ?? []), group])
+    const top = groups.filter((group) => group.parents.length === 0)
+
+    // Everything starts unfolded, but a group that appears again further down starts folded.
+    // Otherwise many shared groups could multiply into an endless list.
+    const firstPath = new Map<string, string>()
+    const findFirst = (group: GroupSummary, path: string) => {
+      if (firstPath.has(group.id)) return
+      firstPath.set(group.id, path)
+      children.get(group.id)?.forEach((child) => findFirst(child, `${path}/${child.id}`))
+    }
+    top.forEach((group) => findFirst(group, group.id))
+
+    const result: GroupTreeRow[] = []
+    const add = (group: GroupSummary, path: string, depth: number, parent?: GroupSummary) => {
+      const open = (firstPath.get(group.id) === path) !== toggled.has(path)
+      result.push({ group, path, depth, parent, open })
+      if (open) children.get(group.id)?.forEach((child) => add(child, `${path}/${child.id}`, depth + 1, group))
+    }
+    top.forEach((group) => add(group, group.id, 0))
+    return result
+  }, [groups, toggled])
+  return { rows, toggle }
+}
+
+function TreeRow({ row: { group, depth, parent, open }, onToggle }: { row: GroupTreeRow; onToggle: () => void }) {
+  const elsewhere = group.parents.filter((p) => p.id !== parent?.id)
+  return (
+    <GroupRow group={group} nested={depth > 0}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, pl: { xs: `${depth * 16}px`, sm: `${depth * 28}px` } }}>
+        {depth > 0 && <SubdirectoryArrowRightIcon fontSize="small" sx={{ color: 'text.secondary' }} />}
+        <Box sx={{ width: 30, flexShrink: 0 }}>
+          {group.childCount > 0 && (
+            <IconButton size="small" aria-expanded={open} aria-label={`Groups inside ${group.name}`} onClick={onToggle}>
+              {open ? <ExpandMoreIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
+            </IconButton>
+          )}
+        </Box>
+        <div>
+          <Box component="span" sx={{ fontWeight: depth === 0 ? 700 : 400, fontSize: depth === 0 ? '0.9375rem' : undefined }}>
+            <PageLink to={`/groups/${group.id}`}>{group.name}</PageLink>
+          </Box>
+          {/* The indentation says this to people who can see it. */}
+          {parent && <Box component="span" sx={visuallyHidden}>{` inside ${parent.name}`}</Box>}
+          {elsewhere.length > 0 && <Muted>Also inside {elsewhere.map((p) => p.name).join(', ')}</Muted>}
+        </div>
+      </Box>
+    </GroupRow>
+  )
+}
+
+function GroupRow({ group, nested = false, children }: { group: GroupSummary; nested?: boolean; children: ReactNode }) {
+  return (
+    <TableRow hover sx={{ bgcolor: nested ? 'action.hover' : undefined }}>
+      <TableCell sx={{ py: 1.25 }}>{children}</TableCell>
+      <TableCell sx={{ ...WIDE_ONLY, overflowWrap: 'anywhere' }}>{group.description}</TableCell>
+      <TableCell align="right">{group.userCount}</TableCell>
+      <TableCell align="right" sx={WIDE_ONLY}>{group.childCount}</TableCell>
+    </TableRow>
+  )
+}
+
+/** Says where a group is in the hierarchy. */
+function Inside({ parents }: { parents: GroupRef[] }) {
+  if (parents.length === 0) return <Muted>Top-level group</Muted>
+  return (
+    <Muted>
+      Inside{' '}
+      {parents.map((parent, i) => (
+        <Fragment key={parent.id}>
+          {i > 0 && ', '}
+          <PageLink to={`/groups/${parent.id}`}>{parent.name}</PageLink>
+        </Fragment>
+      ))}
+    </Muted>
   )
 }
 
@@ -119,7 +226,7 @@ export function GroupPage() {
   )
   if (!data) return <>{back}{error ? <ErrorNotice error={error} /> : <Loading />}</>
 
-  const { group, users, children, parents } = data
+  const { group, users, children } = data
   const editable = can('MANAGE_USERS')
   const change = async (method: 'PUT' | 'DELETE', path: string) => {
     await api(method, `/groups/${id}/${path}`)
@@ -150,6 +257,9 @@ export function GroupPage() {
           </>
         )}
       </PageTitle>
+      <Box sx={{ mt: -1.5 }}>
+        <Inside parents={group.parents} />
+      </Box>
       {group.description && <Typography>{group.description}</Typography>}
       <ErrorNotice error={error ?? removal.error} />
       <Columns>
@@ -179,7 +289,10 @@ export function GroupPage() {
           {editable && (
             <Picker
               label="Add a group"
-              search={(q) => api<GroupSummary[]>('GET', `/groups?${new URLSearchParams({ q })}`)}
+              search={async (q) => {
+                const found = await api<GroupSummary[]>('GET', `/groups?${new URLSearchParams({ q })}`)
+                return found.map((g) => ({ id: g.id, name: g.parents.length > 0 ? `${g.name} (inside ${g.parents.map((p) => p.name).join(', ')})` : g.name }))
+              }}
               exclude={[id, ...children.map((c) => c.id)]}
               onPick={(childId) => change('PUT', `groups/${childId}`)}
             />
@@ -192,18 +305,6 @@ export function GroupPage() {
               </ListItem>
             ))}
           </List>
-          {parents.length > 0 && (
-            <div>
-              <Typography variant="h3">Part of</Typography>
-              <List dense disablePadding>
-                {parents.map((parent) => (
-                  <ListItem key={parent.id} disableGutters>
-                    <ListItemText primary={<PageLink to={`/groups/${parent.id}`}>{parent.name}</PageLink>} />
-                  </ListItem>
-                ))}
-              </List>
-            </div>
-          )}
         </Section>
       </Columns>
       {dialog === 'edit' && (

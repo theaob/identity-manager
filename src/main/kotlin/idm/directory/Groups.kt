@@ -27,7 +27,7 @@ import java.util.UUID
 
 data class GroupInput(val name: String, val description: String = "")
 
-/** [userCount] counts direct members only. */
+/** [userCount] counts direct members only. [parents] are the groups that this one is directly inside. */
 data class GroupSummary(
     val id: UUID,
     val name: String,
@@ -35,6 +35,7 @@ data class GroupSummary(
     val owner: AccountOwner,
     val userCount: Int,
     val childCount: Int,
+    val parents: List<GroupRef>,
 )
 
 data class GroupMember(val id: UUID, val username: String, val displayName: String, val status: AccountStatus)
@@ -43,7 +44,6 @@ data class GroupDetail(
     val group: GroupSummary,
     val users: List<GroupMember>,
     val children: List<GroupRef>,
-    val parents: List<GroupRef>,
 )
 
 /** [direct] is false when the user is only in this group through a group inside it. */
@@ -74,8 +74,7 @@ class Groups(private val db: JdbcClient, private val users: UserStore, private v
             )
         }.list()
         val children = refs("select g.id, g.name from group_children c join groups g on g.id = c.child_id where c.parent_id = :id order by lower(g.name)", id)
-        val parents = refs("select g.id, g.name from group_children c join groups g on g.id = c.parent_id where c.child_id = :id order by lower(g.name)", id)
-        return GroupDetail(group, members, children, parents)
+        return GroupDetail(group, members, children)
     }
 
     /** Every group the user belongs to, directly or through nested groups. */
@@ -206,13 +205,21 @@ class Groups(private val db: JdbcClient, private val users: UserStore, private v
     private fun summary(rs: ResultSet, @Suppress("UNUSED_PARAMETER") row: Int) = GroupSummary(
         rs.getObject("id", UUID::class.java), rs.getString("name"), rs.getString("description"),
         AccountOwner.valueOf(rs.getString("owner")), rs.getInt("user_count"), rs.getInt("child_count"),
+        rs.array<UUID>("parent_ids").zip(rs.array<String>("parent_names"), ::GroupRef),
     )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> ResultSet.array(column: String): List<T> = (getArray(column).array as Array<*>).toList() as List<T>
 
     private companion object {
         const val NESTING_LOCK = 4202L
         const val SELECT = """
             select g.*, (select count(*) from group_users m where m.group_id = g.id) as user_count,
-                   (select count(*) from group_children c where c.parent_id = g.id) as child_count
+                   (select count(*) from group_children c where c.parent_id = g.id) as child_count,
+                   array(select p.id from group_children c join groups p on p.id = c.parent_id
+                         where c.child_id = g.id order by lower(p.name)) as parent_ids,
+                   array(select p.name from group_children c join groups p on p.id = c.parent_id
+                         where c.child_id = g.id order by lower(p.name)) as parent_names
             from groups g"""
     }
 }

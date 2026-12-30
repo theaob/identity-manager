@@ -72,6 +72,41 @@ test('an administrator installs the app and manages people in the browser', asyn
   await expect(page.getByRole('link', { name: 'Platform team' })).toBeVisible()
   await shot(page, 'group')
 
+  // The list shows the hierarchy, and a group inside two others appears in both, but unfolded only once
+  for (const [name, inside] of [['All staff', 'Engineering'], ['On call', 'Engineering']]) {
+    await page.getByRole('link', { name: 'Groups', exact: true }).first().click()
+    await page.getByRole('button', { name: 'New group' }).click()
+    await page.getByLabel('Name', { exact: true }).fill(name)
+    await page.getByRole('button', { name: 'Create group' }).click()
+    await expect(page.getByText('Top-level group')).toBeVisible()
+    await page.getByLabel('Add a group').fill(inside)
+    await page.getByRole('option', { name: inside }).click()
+    await expect(page.getByRole('link', { name: inside })).toBeVisible()
+  }
+  await page.getByRole('link', { name: 'Groups', exact: true }).first().click()
+  const names = page.getByRole('table', { name: 'Groups' }).locator('tbody td:first-child')
+  const tree = [
+    'All staff', 'Engineering inside All staffAlso inside On call', 'Platform team inside Engineering',
+    'On call', 'Engineering inside On callAlso inside All staff',
+  ]
+  await expect(names).toHaveText(tree)
+  await shot(page, 'groups')
+  await page.getByRole('button', { name: 'Groups inside Engineering' }).last().click()
+  await expect(names).toHaveText([...tree, 'Platform team inside Engineering'])
+  await shot(page, 'groups-open')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await shot(page, 'groups-dark')
+  await page.emulateMedia({ colorScheme: 'light' })
+  const size = page.viewportSize()!
+  await page.setViewportSize({ width: 390, height: 844 })
+  await shot(page, 'groups-phone')
+  await page.setViewportSize(size)
+  await page.getByRole('button', { name: 'Groups inside All staff' }).click()
+  await expect(names).toHaveText(['All staff', ...tree.slice(3), 'Platform team inside Engineering'])
+  await page.getByLabel('Search groups').fill('engineering')
+  await expect(names).toHaveText(['EngineeringInside All staff, On call'])
+  await shot(page, 'groups-search')
+
   // Give a role; the group list shows the inherited membership
   await page.goto(ayseUrl)
   await expect(page.getByRole('listitem').filter({ hasText: 'Engineering through another group' })).toBeVisible()

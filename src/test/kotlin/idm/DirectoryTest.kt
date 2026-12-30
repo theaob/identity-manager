@@ -124,6 +124,13 @@ class DirectoryTest : AppTest() {
         val memberships = owner.get("/api/users/${person.id}/groups").body!!.associate { it.get("name").asString() to it.get("direct").asBoolean() }
         assertThat(memberships).isEqualTo(mapOf("All staff" to false, "Engineering" to false, "Platform team" to true))
 
+        assertThat(owner.put("/api/groups/$all/groups/$team").status).isEqualTo(204)
+        val parents = owner.get("/api/groups").body!!.associate { g -> g.get("name").asString() to g.get("parents").toList().map { it.get("name").asString() } }
+        assertThat(parents).containsEntry("All staff", emptyList()).containsEntry("Engineering", listOf("All staff"))
+            .containsEntry("Platform team", listOf("All staff", "Engineering"))
+        assertThat(owner.get("/api/groups/$team").text("group.parents.1.id")).isEqualTo(dept)
+        assertThat(owner.delete("/api/groups/$all/groups/$team").status).isEqualTo(204)
+
         assertThat(owner.get("/api/groups/$team")["users"].size()).isEqualTo(1)
         assertThat(owner.delete("/api/groups/$dept").status).isEqualTo(204)
         assertThat(owner.get("/api/users/${person.id}/groups").body!!.size()).isEqualTo(1)

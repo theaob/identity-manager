@@ -28,6 +28,7 @@ export interface GroupSummary {
   description: string
   userCount: number
   childCount: number
+  parents: GroupRef[]
 }
 export interface GroupRef {
   id: string
@@ -37,7 +38,6 @@ export interface GroupDetail {
   group: GroupSummary
   users: { id: string; username: string; displayName: string; status: Status }[]
   children: GroupRef[]
-  parents: GroupRef[]
 }
 export interface UserGroup extends GroupRef {
   direct: boolean
