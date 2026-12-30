@@ -302,7 +302,7 @@ class ApplicationsTest : AppTest() {
         assertThat(person().browser.get("/connect/logout?id_token_hint=$token").location()).isEqualTo("/sign-out")
         assertThat(person.browser.get("/connect/logout?id_token_hint=${token.dropLast(4)}AAAA").location()).isEqualTo("/sign-out")
         assertThat(person.browser.get("/api/session")["user"].isNull).isFalse()
-        assertThat(person.browser.get("/connect/logout?id_token_hint=$token").location()).isEqualTo("/")
+        assertThat(person.browser.get("/connect/logout?id_token_hint=$token").location()).isEqualTo("/sign-out")
         assertThat(person.browser.get("/api/session")["user"].isNull).isTrue()
     }
 

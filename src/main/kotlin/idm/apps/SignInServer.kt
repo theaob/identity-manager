@@ -198,11 +198,13 @@ class SignInServer {
                     }
                 }
                 oidc.logoutEndpoint { endpoint ->
-                    endpoint.logoutResponseHandler(
-                        OidcLogoutAuthenticationSuccessHandler().apply {
-                            setLogoutHandler { request, _, result -> signOut(request, result as OidcLogoutAuthenticationToken, sessions, users, audit) }
-                        },
-                    )
+                    val returnToApplication = OidcLogoutAuthenticationSuccessHandler().apply { setLogoutHandler { _, _, _ -> } }
+                    endpoint.logoutResponseHandler { request, response, result ->
+                        result as OidcLogoutAuthenticationToken
+                        signOut(request, result, sessions, users, audit)
+                        if (result.postLogoutRedirectUri.isNullOrEmpty()) response.sendRedirect("/sign-out")
+                        else returnToApplication.onAuthenticationSuccess(request, response, result)
+                    }
                     // Without a usable hint about who asked, the person decides.
                     endpoint.errorResponseHandler { _, response, _ -> response.sendRedirect("/sign-out") }
                 }
