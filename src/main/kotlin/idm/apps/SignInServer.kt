@@ -181,7 +181,7 @@ class SignInServer {
             }
             server.authorizationEndpoint { endpoint ->
                 endpoint.authorizationCodeRequestAuthenticationValidator(
-                    OAuth2AuthorizationCodeRequestAuthenticationValidator().andThen { onlyWithAccess(it, applications, store) },
+                    OAuth2AuthorizationCodeRequestAuthenticationValidator().andThen(::onlyPlainRequests).andThen { onlyWithAccess(it, applications, store) },
                 )
                 endpoint.errorResponseHandler(::refuseSignIn)
             }
@@ -247,6 +247,12 @@ class SignInServer {
         override fun refreshLastRequest(sessionId: String) = Unit
         override fun registerNewSession(sessionId: String, principal: Any) = Unit
         override fun removeSessionInformation(sessionId: String) = Unit
+    }
+
+    /** We do not read request objects. Ignoring one could mean ignoring what protects the sign-in. */
+    private fun onlyPlainRequests(context: OAuth2AuthorizationCodeRequestAuthenticationContext) {
+        val request = context.getAuthentication<OAuth2AuthorizationCodeRequestAuthenticationToken>()
+        if ("request" in request.additionalParameters) throw OAuth2AuthorizationCodeRequestAuthenticationException(OAuth2Error("request_not_supported"), request)
     }
 
     /** Runs before a code is issued. Later uses of the code and its tokens are checked by [SignInStore]. */
@@ -338,7 +344,7 @@ class SignInServer {
 
     private companion object {
         const val NO_ACCESS = "no_access"
-        val KNOWN_PARAMETERS = setOf("client_id", "redirect_uri", "response_type", "scope", "state")
+        val KNOWN_PARAMETERS = setOf("client_id", "redirect_uri", "response_type", "scope")
         fun encode(text: String): String = UriUtils.encode(text, Charsets.UTF_8)
     }
 }

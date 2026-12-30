@@ -236,6 +236,9 @@ class ApplicationsTest : AppTest() {
         assertThat(person.browser.open(app, "scope" to "openid admin").query("error")).isEqualTo("invalid_scope")
         assertThat(person.browser.open(app, "response_type" to "token").location()).startsWith("/cannot-open?")
 
+        assertThat(person.browser.open(app, "request" to "eyJhbGciOiJub25lIn0.e30.").query("error")).isEqualTo("request_not_supported")
+        assertThat(person.browser.open(app, "request_uri" to "https://app.example.test/request").status).isEqualTo(302)
+
         val code = code(person.browser, app)
         assertThat(exchange(app, code, verifier = "x".repeat(43)).status).isEqualTo(400)
         assertThat(exchange(App(app.id, app.clientId, "wrong"), code).status).isEqualTo(401)

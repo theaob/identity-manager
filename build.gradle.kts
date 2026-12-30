@@ -42,7 +42,11 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
-tasks.test { useJUnitPlatform() }
+tasks.test {
+    useJUnitPlatform()
+    // Each part starts its own database.
+    maxParallelForks = 2
+}
 
 // The web interface is built by npm and packaged into the server jar.
 // Pass -PwebDist=<folder> to package an existing build instead (the Dockerfile does this).

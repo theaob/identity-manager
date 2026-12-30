@@ -1,8 +1,8 @@
 # Identity manager
 
-A standalone identity manager for an internal network. It has its own directory of users and groups, so it needs no Active Directory.
+A standalone identity manager for an internal network. People sign in to their applications with one account. It has its own directory of users and groups, so it needs no Active Directory.
 
-**This version covers phases 1 and 2:** installation, users, nested groups, administrator roles, an audit log, invitations, password reset, passkeys, authenticator apps and a list of your own sessions. Signing in to *other* applications (OpenID Connect), Kerberos and importing users from Active Directory come in later phases.
+**This version covers phases 1 to 3:** installation, users, nested groups, administrator roles, an audit log, invitations, password reset, passkeys, authenticator apps, and signing in to other applications with OpenID Connect. Kerberos and importing users from Active Directory come in later phases.
 
 ## Install
 
@@ -91,6 +91,44 @@ The app now answers on port 443. Use both files in every later command too, and 
 
 Either way, set `IDM_PUBLIC_URL` in `.env` to the address people use, such as `https://id.example.com`. Links in emails point there, and passkeys only work at that address. If the server's name changes later, people have to add new passkeys.
 
+## Applications
+
+Any application that supports **OpenID Connect** can let people sign in with their account here. An owner or an application administrator sets it up:
+
+1. Set `IDM_PUBLIC_URL` first (see [above](#open-it-to-the-network)). Applications know this server by that address, so changing it later means changing the settings of every application.
+2. Choose **Applications → New application**, and enter the sign-in address (also called redirect or callback URL) from the application's documentation.
+3. Copy the client ID, the secret and the discovery address into the settings of the application. The secret is shown once.
+4. Choose the groups that may open it, or open it to everyone. Members of groups inside these groups can open it too.
+
+The application's server must be able to reach this one, and must trust its certificate. If the certificate comes from your own authority, most applications need that authority's certificate in their settings.
+
+| Kind | For | How it signs in |
+|---|---|---|
+| Web application | Applications that run on a server | Secret, and PKCE unless you switch it off for an older application |
+| Browser or mobile app | Applications without a server of their own | PKCE. They get no refresh token, so they send people back here, usually without a new password. |
+| Service | Programs without a person | Secret, with the grant type `client_credentials` |
+
+What an application learns depends on the scopes it asks for:
+
+| Scope | Values |
+|---|---|
+| `openid` | `sub`: an ID that never changes. Applications should recognise people by it, because names and email addresses can change. |
+| `profile` | `name`, `preferred_username` |
+| `email` | `email`. An administrator entered it, and the person has not confirmed it. |
+| `groups` | `groups`: the names of the person's groups, but only of those assigned to this application |
+
+**Losing access.** When someone is disabled, resets their password or leaves the last group that opens an application, it can no longer refresh their sign-in or look them up here. Applications that follow the lifetime of their tokens notice within 15 minutes. An application with sessions of its own may keep someone signed in until its session ends.
+
+**Signing out** of an application that supports it also ends the session here. Other open applications are not told.
+
+**Signing keys** are replaced every 90 days, and applications find the new one by themselves. If someone may have read a key, replace them all at once. People may have to sign in to their applications again:
+
+```bash
+docker compose exec db psql -U idm -c "delete from signing_keys"
+```
+
+To try it without a real application, run the sample in [e2e/sample-app.mjs](e2e/sample-app.mjs).
+
 ## Invitations and forgotten passwords
 
 Nobody but the person ever knows their password. When you create a user, they get a link to choose one, or to set up a passkey instead. The link works once, for 7 days. Resetting a password works the same way: the old password stops working at once, and the link works for 24 hours.
@@ -128,22 +166,23 @@ The web interface is made with React and [Material UI](https://mui.com/material-
 |---|---|
 | Owner | Everything, including giving roles to others |
 | User administrator | Manage users and groups, except accounts that hold a role |
-| Application administrator | View users and groups (application settings come in phase 3) |
-| Auditor | View users, groups and the audit log |
+| Application administrator | Manage applications and who can open them, and view users and groups |
+| Auditor | View users, groups, applications and the audit log |
 
-Users without a role can sign in and manage their own password, second factors and sessions. The last owner who is able to sign in cannot be removed or disabled. Users are disabled rather than deleted, so the audit log stays meaningful.
+Users without a role can open their applications, and manage their own password, second factors and sessions. The last owner who is able to sign in cannot be removed or disabled. Users are disabled rather than deleted, so the audit log stays meaningful.
 
 ## Security defaults
 
-- Passwords need at least 12 characters and are stored as Argon2id hashes. Of one-time links and recovery codes, only a hash is stored too. Keys of authenticator apps are encrypted with `IDM_SECRET_KEY`, which is not in the database.
+- Passwords need at least 12 characters and are stored as Argon2id hashes. Of one-time links, recovery codes, and the secrets and tokens of applications, only a hash is stored too. Keys of authenticator apps and the keys that sign tokens are encrypted with `IDM_SECRET_KEY`, which is not in the database.
 - Changes to second factors need a sign-in or a password check in the last 10 minutes, and end the person's other sessions.
 - After 5 failed sign-ins for an account from one address, further tries wait 30 seconds, doubling up to 15 minutes. There are wider limits for each account and each address.
 - Sessions end after 60 minutes without activity and after 12 hours in any case. Disabling a user, or resetting their password, ends their sessions at once.
+- Tokens for applications last 15 minutes, and can be refreshed for up to 12 hours. Each use of a refresh token checks the account and its access again.
 - The database refuses to change or delete audit entries. Someone with full control of the database could still remove that protection.
 
 ## Back up and restore
 
-Keep a copy of `.env` in a safe place, apart from the database backups. Without its `IDM_SECRET_KEY`, everyone has to set up their authenticator app again. Everything else is in the database:
+Keep a copy of `.env` in a safe place, apart from the database backups. Without its `IDM_SECRET_KEY`, everyone has to set up their authenticator app again, and sign in to their applications again. Everything else is in the database:
 
 ```bash
 docker compose exec -T db pg_dump -U idm -Fc idm > idm.dump
@@ -180,8 +219,8 @@ The browser test runs the whole app from setup to audit log, so it needs a **new
 cd e2e && npm ci && npx playwright install chromium && IDM_SETUP_CODE=the-code npm test
 ```
 
-`src/main/kotlin/idm` has one folder per topic: `auth` (passwords, passkeys, second factors, one-time links, sessions, sign-in limits), `directory` (users and groups), `audit`, `setup` and `common`. Database changes go in a new file in `src/main/resources/db/migration`; never edit one that has been released.
+`src/main/kotlin/idm` has one folder per topic: `auth` (passwords, passkeys, second factors, one-time links, sessions, sign-in limits), `directory` (users and groups), `apps` (applications, OpenID Connect, signing keys), `audit`, `setup` and `common`. Database changes go in a new file in `src/main/resources/db/migration`; never edit one that has been released.
 
 ### Release a version
 
-Set the version in `build.gradle.kts`, and push a tag with the same number, such as `v0.2.0`. GitHub runs all tests and then publishes `ghcr.io/theaob/identity-manager` for Intel and ARM computers, both under that version and as `latest`.
+Set the version in `build.gradle.kts`, and push a tag with the same number, such as `v0.3.0`. GitHub runs all tests and then publishes `ghcr.io/theaob/identity-manager` for Intel and ARM computers, both under that version and as `latest`.
