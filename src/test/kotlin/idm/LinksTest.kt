@@ -166,7 +166,11 @@ class LinksTest : AppTest() {
         val result = recover(listOf("root"), env)
         assertThat(result.succeeded).isTrue()
         assertThat(browser().signIn("root", OWNER_PASSWORD).status).describedAs("nothing changes until the link is used").isEqualTo(200)
-        assertThat(choose(address.find(result.message)!!.groupValues[1], OWNER_PASSWORD).text("user.username")).isEqualTo("root")
+        // Recovery also removes the second factor, so the owner has to add a new one.
+        val back = browser()
+        val chosen = back.post("/api/links/password", mapOf("token" to address.find(result.message)!!.groupValues[1], "password" to OWNER_PASSWORD))
+        assertThat(chosen["user.mustAddSecondFactor"].asBoolean()).isTrue()
+        assertThat(back.get("/api/me/security")["recoveryCodesLeft"].asInt()).isZero()
     }
 
     @Test

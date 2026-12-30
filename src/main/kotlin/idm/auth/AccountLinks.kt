@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
+import tools.jackson.databind.JsonNode
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Duration
@@ -95,7 +96,8 @@ class LinkStore(private val db: JdbcClient) {
 data class LinkDelivery(val purpose: LinkPurpose, val expiresAt: Instant, val token: String?, val emailedTo: String?, val mailFailed: Boolean)
 
 data class LinkRequest(val token: String)
-data class LinkInfo(val purpose: LinkPurpose, val username: String, val displayName: String)
+data class LinkInfo(val purpose: LinkPurpose, val username: String, val displayName: String, val canUsePasskey: Boolean)
+data class LinkPasskeyRequest(val token: String, val name: String, val credential: JsonNode)
 data class ChoosePasswordRequest(val token: String, val password: String)
 data class ForgotPasswordRequest(val login: String)
 
@@ -105,6 +107,8 @@ class AccountLinks(
     private val links: LinkStore,
     private val users: UserStore,
     private val passwords: Passwords,
+    private val factors: SecondFactors,
+    private val passkeys: Passkeys,
     private val throttle: SignInThrottle,
     private val audit: Audit,
     private val mail: Mail,
@@ -186,8 +190,11 @@ class AccountLinks(
 
     fun check(token: String): LinkInfo = transaction.execute {
         val (account, purpose) = find(token)
-        LinkInfo(purpose, account.username, account.displayName)
+        LinkInfo(purpose, account.username, account.displayName, passkeys.available && canUsePasskey(account, purpose))
     }!!
+
+    /** Otherwise someone who can read a person's mail could get around their second factor. */
+    private fun canUsePasskey(account: Account, purpose: LinkPurpose) = purpose == LinkPurpose.RECOVERY || !account.hasSecondFactor
 
     /** Stores the chosen password. This uses up every link the account has and ends its sessions. */
     fun choosePassword(request: ChoosePasswordRequest, ip: String): Account = transaction.execute {
@@ -195,10 +202,29 @@ class AccountLinks(
         val checks = Checks()
         passwords.check(checks, "password", request.password, account.username, account.email)
         checks.done()
+        if (purpose == LinkPurpose.RECOVERY) factors.removeAll(account.id)
         passwords.set(account, request.password, temporary = false)
         audit.recordAnonymous("user.password_chosen", true, ip, account.auditTarget(), mapOf("purpose" to purpose.name))
         users.find(account.id)!!
     }!!
+
+    fun passkeyOptions(token: String, request: HttpServletRequest): Map<String, Any> =
+        passkeys.creationOptions(transaction.execute { findForPasskey(token).first }!!, request)
+
+    /** Lets the person use a passkey instead of a password. Returns recovery codes with it. */
+    fun choosePasskey(body: LinkPasskeyRequest, request: HttpServletRequest): Pair<Account, List<String>?> = transaction.execute {
+        val (found, purpose) = findForPasskey(body.token)
+        if (purpose == LinkPurpose.RECOVERY) factors.removeAll(found.id)
+        val codes = passkeys.store(users.find(found.id)!!, NewPasskeyRequest(body.name, body.credential), request)
+        // An old or temporary password must not keep working next to the passkey.
+        passwords.clear(found)
+        audit.recordAnonymous("user.passkey_chosen", true, request.remoteAddr, found.auditTarget(), mapOf("purpose" to purpose.name))
+        users.find(found.id)!! to codes
+    }!!
+
+    private fun findForPasskey(token: String) = find(token).also { (account, purpose) ->
+        if (!canUsePasskey(account, purpose)) throw Conflict("second_factor_kept", "Choose a password instead. Your second factor stays the same.")
+    }
 
     private fun find(token: String): Pair<Account, LinkPurpose> {
         val (userId, purpose) = links.findForUpdate(token) ?: throw unusable()
@@ -231,7 +257,7 @@ class AccountLinks(
 
 @RestController
 @RequestMapping("/api/links")
-class LinkController(private val links: AccountLinks, private val signIn: SignIn, private val sessions: BrowserSessions) {
+class LinkController(private val links: AccountLinks, private val sessions: SessionController) {
 
     @PostMapping("/forgot")
     @ResponseStatus(HttpStatus.ACCEPTED)
@@ -245,9 +271,16 @@ class LinkController(private val links: AccountLinks, private val signIn: SignIn
 
     @PostMapping("/password")
     fun choosePassword(@RequestBody body: ChoosePasswordRequest, request: HttpServletRequest, response: HttpServletResponse): SessionView {
-        val account = links.choosePassword(body, request.remoteAddr)
-        signIn.completed(account, request.remoteAddr)
-        sessions.start(account, request, response)
-        return SessionView(account.toCurrentUser())
+        // A link replaces the password, not the second factor.
+        return sessions.proceed(links.choosePassword(body, request.remoteAddr), "link", request, response)
+    }
+
+    @PostMapping("/passkey/options")
+    fun passkeyOptions(@RequestBody body: LinkRequest, request: HttpServletRequest) = links.passkeyOptions(body.token, request)
+
+    @PostMapping("/passkey")
+    fun choosePasskey(@RequestBody body: LinkPasskeyRequest, request: HttpServletRequest, response: HttpServletResponse): FactorAdded {
+        val (account, codes) = links.choosePasskey(body, request)
+        return FactorAdded(sessions.finish(account, "link", request, response), codes)
     }
 }

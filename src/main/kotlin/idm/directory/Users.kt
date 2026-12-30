@@ -6,6 +6,7 @@ import idm.auth.Actor
 import idm.auth.LinkDelivery
 import idm.auth.LinkPurpose
 import idm.auth.LinkStore
+import idm.auth.SecondFactors
 import idm.auth.Passwords
 import idm.auth.Permission
 import idm.auth.Role
@@ -41,6 +42,7 @@ data class UserView(
     val roles: Set<Role>,
     /** The person still has to choose a password with a link, or replace a temporary one. */
     val waiting: Boolean,
+    val hasSecondFactor: Boolean,
     val lastSignInAt: Instant?,
     val createdAt: Instant,
 )
@@ -51,7 +53,7 @@ data class LinkOptions(val email: Boolean = true)
 data class UserWithLink(val user: UserView, val link: LinkDelivery)
 
 fun Account.toView() =
-    UserView(id, username, email, displayName, owner, status, roles, passwordHash == null || mustChangePassword, lastSignInAt, createdAt)
+    UserView(id, username, email, displayName, owner, status, roles, !canSignIn || mustChangePassword, hasSecondFactor, lastSignInAt, createdAt)
 
 @Service
 class Users(
@@ -59,6 +61,7 @@ class Users(
     private val passwords: Passwords,
     private val links: AccountLinks,
     private val linkStore: LinkStore,
+    private val factors: SecondFactors,
     private val audit: Audit,
     private val db: JdbcClient,
     private val transaction: TransactionTemplate,
@@ -115,6 +118,18 @@ class Users(
         store.setStatus(id, status)
         linkStore.deleteAll(id)
         audit.record(actor, if (status == AccountStatus.ACTIVE) "user.enabled" else "user.disabled", account.auditTarget())
+        return store.find(id)!!.toView()
+    }
+
+    @Transactional
+    fun removeSecondFactor(actor: Actor, id: UUID): UserView {
+        lockOwnerChanges()
+        val account = manageable(actor, id)
+        if (id == actor.id) throw Conflict("own_account", "Change your own second factor on the My account page.")
+        if (!account.hasSecondFactor) throw Conflict("no_second_factor", "This person has no second factor.")
+        if (account.passwordHash == null) keepOneOwner(id)
+        factors.removeAll(id)
+        audit.record(actor, "user.second_factor_removed", account.auditTarget())
         return store.find(id)!!.toView()
     }
 
@@ -219,6 +234,10 @@ class UserController(private val users: Users, private val groups: Groups) {
 
     @PostMapping("/{id}/enable")
     fun enable(@PathVariable id: UUID) = users.setStatus(Actor.current(), id, AccountStatus.ACTIVE)
+
+    /** For someone who lost their phone or passkey and has no recovery code left. */
+    @PostMapping("/{id}/remove-second-factor")
+    fun removeSecondFactor(@PathVariable id: UUID) = users.removeSecondFactor(Actor.current(), id)
 
     @PostMapping("/{id}/reset-password")
     fun resetPassword(@PathVariable id: UUID, @RequestBody(required = false) options: LinkOptions?) =

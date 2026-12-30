@@ -114,14 +114,15 @@ class Passwords(
         checks.that(personal.none { password.contains(it, ignoreCase = true) }, field, "Do not include the username or email address.")
     }
 
-    /** A code that people copy by hand, without characters that are easy to confuse. */
-    fun generateCode(): String =
-        (1..4).joinToString("-") { (1..5).map { ALPHABET[random.nextInt(ALPHABET.length)] }.joinToString("") }
-
     companion object {
         const val MIN_LENGTH = 12
         const val MAX_LENGTH = 128
-        private const val ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
-        private val random = SecureRandom()
     }
 }
+
+private const val CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+private val codeRandom = SecureRandom()
+
+/** A code that people copy by hand, in groups of five characters, without ones that are easy to confuse. */
+fun randomCode(groups: Int): String =
+    (1..groups).joinToString("-") { (1..5).map { CODE_ALPHABET[codeRandom.nextInt(CODE_ALPHABET.length)] }.joinToString("") }

@@ -93,6 +93,8 @@ class SignInTest : AppTest() {
         assertThat(browser.get("/api/users").text("code")).isEqualTo("password_change_required")
         assertThat(browser.post("/api/me/password", mapOf("currentPassword" to temporary, "newPassword" to "newcomer is here")).status).isEqualTo(422)
         assertThat(browser.post("/api/me/password", mapOf("currentPassword" to temporary, "newPassword" to "my very own secret")).status).isEqualTo(200)
+        assertThat(browser.get("/api/users").text("code")).isEqualTo("second_factor_required")
+        addApp(browser)
         assertThat(browser.get("/api/users").status).isEqualTo(200)
         owner.put("/api/users/${created.text("user.id")}/roles", mapOf("roles" to emptyList<String>()))
     }

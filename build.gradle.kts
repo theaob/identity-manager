@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "idm"
-version = "0.1.2"
+version = "0.2.0"
 
 kotlin {
     jvmToolchain(21)
@@ -27,6 +27,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-mail")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation("tools.jackson.module:jackson-module-kotlin")
+    implementation("com.webauthn4j:webauthn4j-core:0.32.1.RELEASE")
     // Spring Security's Argon2 password encoder needs Bouncy Castle.
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     runtimeOnly("org.flywaydb:flyway-database-postgresql")

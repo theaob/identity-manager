@@ -43,7 +43,7 @@ jobs:
           node-version: 24
       - name: Install the app as the README describes
         run: |
-          echo "IDM_DB_PASSWORD=$(openssl rand -hex 24)" > .env
+          printf 'IDM_DB_PASSWORD=%s\nIDM_SECRET_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > .env
           docker compose -f compose.yaml -f compose.build.yaml up -d --build
       - name: Install the browser
         working-directory: e2e

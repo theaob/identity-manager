@@ -1,10 +1,29 @@
 import { expect, test, type Page } from '@playwright/test'
+import { createHmac } from 'node:crypto'
 
 // Runs against a new installation, because it starts with the setup page:
 //   IDM_SETUP_CODE=<code from the server log> npm test
 const code = process.env.IDM_SETUP_CODE
 const shots = process.env.IDM_SCREENSHOTS
 const problems: string[] = []
+
+/** The six-digit code an authenticator app would show for this key. */
+function appCode(key: string) {
+  const bits = [...key.replace(/\s/g, '')].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('')
+  const step = Buffer.alloc(8)
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)))
+  const mac = createHmac('sha1', Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)))).update(step).digest()
+  return `${(mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1_000_000}`.padStart(6, '0')
+}
+
+/** Gives the page a device that keeps passkeys and always recognises the person. */
+async function addDevice(page: Page) {
+  const client = await page.context().newCDPSession(page)
+  await client.send('WebAuthn.enable')
+  await client.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  })
+}
 
 function watch(page: Page) {
   page.on('pageerror', (e) => problems.push(`page error: ${e.message}`))
@@ -37,6 +56,24 @@ test('an administrator installs the app and manages people in the browser', asyn
   await shot(page, 'setup')
   await page.getByLabel('Setup code').fill(code!)
   await page.getByRole('button', { name: 'Create owner account' }).click()
+
+  // Administrators need a second factor before anything else
+  await expect(page.getByRole('heading', { name: 'Protect your account' })).toBeVisible()
+  await shot(page, 'protect')
+  await page.getByRole('button', { name: 'Use an authenticator app' }).click()
+  await page.getByRole('button', { name: 'I cannot scan it' }).click()
+  const key = await page.locator('code').innerText()
+  await page.getByLabel('Code', { exact: true }).fill('000000')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(page.getByText('This code is not right.')).toBeVisible()
+  await shot(page, 'protect-app')
+  await page.getByLabel('Code', { exact: true }).fill(appCode(key))
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(page.getByRole('heading', { name: 'Save your recovery codes' })).toBeVisible()
+  const recoveryCodes = (await page.locator('code').innerText()).split('\n')
+  expect(recoveryCodes).toHaveLength(10)
+  await shot(page, 'protect-codes')
+  await page.getByRole('button', { name: 'I have saved them' }).click()
   await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible()
 
   // Create a user
@@ -139,10 +176,11 @@ test('an administrator installs the app and manages people in the browser', asyn
   const context = await browser.newContext({ viewport: { width: 390, height: 780 }, colorScheme: 'dark' })
   const theirs = await context.newPage()
   watch(theirs)
+  await addDevice(theirs)
   await theirs.goto('/')
   await theirs.getByLabel('Username or email address').fill('ayse')
   await theirs.getByLabel('Password', { exact: true }).fill('not this one')
-  await theirs.getByRole('button', { name: 'Sign in' }).click()
+  await theirs.getByRole('button', { name: 'Sign in', exact: true }).click()
   await expect(theirs.getByRole('alert')).toHaveText('The username or password is wrong.')
   await shot(theirs, 'phone-sign-in')
   await theirs.goto(invitation)
@@ -154,6 +192,11 @@ test('an administrator installs the app and manages people in the browser', asyn
   await shot(theirs, 'phone-link')
   await theirs.getByLabel('Password again').fill('copper meadow lantern')
   await theirs.getByRole('button', { name: 'Save password' }).click()
+
+  // Their role needs a second factor too, and they use a passkey
+  await theirs.getByRole('button', { name: 'Use a passkey' }).click()
+  await expect(theirs.getByRole('heading', { name: 'Save your recovery codes' })).toBeVisible()
+  await theirs.getByRole('button', { name: 'I have saved them' }).click()
 
   // An auditor can look but not change
   await expect(theirs.getByRole('heading', { name: 'Users' })).toBeVisible()
@@ -175,6 +218,23 @@ test('an administrator installs the app and manages people in the browser', asyn
   await again.goto(invitation)
   await expect(again.getByRole('heading', { name: 'This link does not work' })).toBeVisible()
   await again.close()
+
+  // The passkey also signs in without a password, or as the second step
+  const menuButton = theirs.getByRole('button', { name: 'Ayşe Kaya' })
+  for (const withPassword of [false, true]) {
+    await menuButton.click()
+    await theirs.getByRole('menuitem', { name: 'Sign out' }).click()
+    if (withPassword) {
+      await theirs.getByLabel('Username or email address').fill('ayse')
+      await theirs.getByLabel('Password', { exact: true }).fill('copper meadow lantern')
+      await theirs.getByRole('button', { name: 'Sign in', exact: true }).click()
+      await shot(theirs, 'phone-second-step')
+      await theirs.getByRole('button', { name: 'Use your passkey' }).click()
+    } else {
+      await theirs.getByRole('button', { name: 'Sign in with a passkey' }).click()
+    }
+    await expect(theirs.getByRole('heading', { name: 'Users' })).toBeVisible()
+  }
 
   // Disabling ends their session at once
   await page.getByRole('button', { name: 'Disable' }).click()
@@ -208,7 +268,14 @@ test('an administrator installs the app and manages people in the browser', asyn
   await elsewhere.goto('/')
   await elsewhere.getByLabel('Username or email address').fill('deniz')
   await elsewhere.getByLabel('Password', { exact: true }).fill('violet harbour kettle')
-  await elsewhere.getByRole('button', { name: 'Sign in' }).click()
+  await elsewhere.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await elsewhere.getByRole('button', { name: 'Use a recovery code' }).click()
+  await elsewhere.getByLabel('Recovery code').fill('aaaaa-bbbbb-ccccc')
+  await elsewhere.getByRole('button', { name: 'Continue' }).click()
+  await expect(elsewhere.getByText('This code is wrong or was already used.')).toBeVisible()
+  await shot(elsewhere, 'second-step-recovery')
+  await elsewhere.getByLabel('Recovery code').fill(recoveryCodes[0])
+  await elsewhere.getByRole('button', { name: 'Continue' }).click()
   await expect(elsewhere.getByRole('heading', { name: 'Users' })).toBeVisible()
   await page.reload()
   await expect(page.getByText('This one')).toHaveCount(1)
@@ -217,6 +284,42 @@ test('an administrator installs the app and manages people in the browser', asyn
   await expect(page.getByText('Session ended.')).toBeVisible()
   await elsewhere.reload()
   await expect(elsewhere.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+  // Second factors on the account page
+  await expect(page.getByText('9 of 10 left')).toBeVisible()
+  await addDevice(page)
+  await page.getByRole('button', { name: 'Add a passkey' }).click()
+  await page.getByLabel('Name').fill('Office computer')
+  await shot(page, 'passkey-new')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(page.getByText('Office computer')).toBeVisible()
+  await page.getByRole('button', { name: 'Remove app' }).click()
+  await page.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Set up an app' })).toBeVisible()
+  await page.getByRole('button', { name: 'Remove Office computer' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
+  await expect(page.getByText('Administrators need a second factor.')).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await shot(page, 'account-passkey')
+
+  // Someone invited can use a passkey and no password at all
+  await page.getByRole('link', { name: 'Users', exact: true }).click()
+  await page.getByRole('button', { name: 'New user' }).click()
+  await page.getByLabel('Full name').fill('Mert Demir')
+  await page.getByLabel('Username').fill('mert')
+  await page.getByLabel('Email address').fill('mert@example.test')
+  await page.getByRole('button', { name: 'Create user' }).click()
+  const second = await page.getByRole('dialog').locator('code').innerText()
+  await page.getByRole('button', { name: 'Done' }).click()
+  const mert = await (await browser.newContext()).newPage()
+  watch(mert)
+  await addDevice(mert)
+  await mert.goto(second)
+  await shot(mert, 'link')
+  await mert.getByRole('button', { name: 'Use a passkey instead' }).click()
+  await mert.getByRole('button', { name: 'I have saved them' }).click()
+  await expect(mert.getByText('You sign in with a passkey only.')).toBeVisible()
+  await shot(mert, 'account-no-password')
   await menu.click()
   await page.getByRole('menuitem', { name: 'Sign out' }).click()
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()

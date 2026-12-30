@@ -21,12 +21,13 @@ import MenuItem from '@mui/material/MenuItem'
 import Toolbar from '@mui/material/Toolbar'
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { Link as RouterLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
-import { api, ApiError, setSessionListener, type CurrentUser, type Permission, type Settings } from './api'
+import { api, ApiError, setSessionListener, type CurrentUser, type Permission, type SessionView, type Settings } from './api'
 import { Brand } from './Brand'
 import { AccountPage } from './pages/Account'
 import { AuditLogPage } from './pages/Audit'
-import { EntryLayout, LinkPage, NewPasswordPage, SetupPage, SignInPage } from './pages/Entry'
+import { EntryLayout, LinkPage, NewPasswordPage, SecondStepPage, SetupPage, SignInPage } from './pages/Entry'
 import { GroupPage, GroupsPage } from './pages/Groups'
+import { SecondFactorPage } from './pages/Security'
 import { UserPage, UsersPage } from './pages/Users'
 import { Loading } from './ui'
 
@@ -39,26 +40,30 @@ interface Session {
 const SessionContext = createContext<Session | null>(null)
 export const useSession = () => useContext(SessionContext)!
 
-type State = { step: 'loading' | 'setup' | 'signed-out' } | { step: 'failed'; error: ApiError } | { step: 'signed-in'; user: CurrentUser }
+type State = { step: 'loading' | 'setup' | 'signed-out' } | { step: 'second-factor'; choice: NonNullable<SessionView['secondFactor']> } | { step: 'failed'; error: ApiError } | { step: 'signed-in'; user: CurrentUser }
 
 export function App() {
   const [state, setState] = useState<State>({ step: 'loading' })
-  const [settings, setSettings] = useState<Settings>({ mail: false })
+  const [settings, setSettings] = useState<Settings>({ mail: false, passkeyOrigin: null })
   const { pathname } = useLocation()
   const navigate = useNavigate()
 
-  const enter = useCallback((user: CurrentUser) => setState({ step: 'signed-in', user }), [])
+  const enter = useCallback(({ user, secondFactor }: SessionView) => {
+    setState(user ? { step: 'signed-in', user } : secondFactor ? { step: 'second-factor', choice: secondFactor } : { step: 'signed-out' })
+  }, [])
   const refresh = useCallback(async () => {
     try {
-      const [{ user }, settings] = await Promise.all([api<{ user: CurrentUser | null }>('GET', '/session'), api<Settings>('GET', '/settings')])
+      const [view, settings] = await Promise.all([api<SessionView>('GET', '/session'), api<Settings>('GET', '/settings')])
       setSettings(settings)
-      if (user) return enter(user)
+      if (view.user || view.secondFactor) return enter(view)
       const { required } = await api<{ required: boolean }>('GET', '/setup')
       setState({ step: required ? 'setup' : 'signed-out' })
     } catch (e) {
       setState({ step: 'failed', error: e as ApiError })
     }
   }, [enter])
+
+  const signOut = useCallback(() => void api('DELETE', '/session').then(refresh, refresh), [refresh])
 
   useEffect(() => {
     setSessionListener(() => void refresh())
@@ -70,8 +75,9 @@ export function App() {
     const leave = () => void navigate('/', { replace: true })
     return (
       <LinkPage
-        onDone={(user) => {
-          enter(user)
+        settings={settings}
+        onDone={(view) => {
+          enter(view)
           leave()
         }}
         onLeave={leave}
@@ -93,9 +99,12 @@ export function App() {
     case 'setup':
       return <SetupPage onDone={enter} />
     case 'signed-out':
-      return <SignInPage mail={settings.mail} onDone={enter} />
+      return <SignInPage settings={settings} onDone={enter} />
+    case 'second-factor':
+      return <SecondStepPage choice={state.choice} settings={settings} onDone={enter} onCancel={signOut} />
     case 'signed-in':
-      if (state.user.mustChangePassword) return <NewPasswordPage user={state.user} onDone={enter} onSignOut={refresh} />
+      if (state.user.mustChangePassword) return <NewPasswordPage user={state.user} onDone={enter} onSignOut={signOut} />
+      if (state.user.mustAddSecondFactor) return <SecondFactorPage settings={settings} onDone={enter} onSignOut={signOut} />
       return (
         <SessionContext value={{ user: state.user, can: (p) => state.user.permissions.includes(p), settings, refresh }}>
           <Console />

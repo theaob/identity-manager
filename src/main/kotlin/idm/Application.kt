@@ -20,8 +20,14 @@ data class IdmProperties(
     val sessionMaxAge: Duration = Duration.ofHours(12),
     /** The address people open the app at. Links in emails use it, because the address a browser sends can be faked. */
     val publicUrl: String,
+    /** Encrypts secrets in the database. A copy of the database alone therefore does not reveal them. */
+    val secretKey: String,
     val mail: MailProperties = MailProperties(),
 ) {
+    init {
+        require(secretKey.length >= 32) { "IDM_SECRET_KEY must be set to at least 32 random characters. Make one with: openssl rand -hex 32" }
+    }
+
     /** [publicUrl] as browsers write an origin: without a path, a final slash or a default port. */
     val origin: String = originOf(publicUrl)
 }

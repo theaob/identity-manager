@@ -4,51 +4,61 @@ import Chip from '@mui/material/Chip'
 import List from '@mui/material/List'
 import ListItem from '@mui/material/ListItem'
 import ListItemText from '@mui/material/ListItemText'
+import Stack from '@mui/material/Stack'
+import { useState } from 'react'
 import { api, type MySession } from '../api'
 import { useSession } from '../App'
-import { Columns, ErrorNotice, Facts, formatTime, Loading, Muted, PageTitle, roleName, Section, useAction, useLoad, useMessage, useTitle } from '../ui'
+import { Columns, deviceName, ErrorNotice, Facts, formatTime, Loading, Muted, PageTitle, roleName, Section, useAction, useLoad, useMessage, useTitle } from '../ui'
 import { PasswordForm } from './Entry'
+import { SecondFactorSection, useSecurity } from './Security'
 
 export function AccountPage() {
   useTitle('My account')
   const { user, refresh } = useSession()
   const showMessage = useMessage()
+  const { data: security, error, reload } = useSecurity()
+  // Changes to passwords and second factors end the other sessions, so the list has to load again.
+  const [changes, setChanges] = useState(0)
+  const changed = async () => {
+    setChanges((n) => n + 1)
+    await reload()
+  }
   return (
     <>
       <PageTitle title="My account" />
+      <ErrorNotice error={error} />
       <Columns>
-        <Section title="Details">
-          <Facts
-            items={[
-              ['Full name', user.displayName],
-              ['Username', user.username],
-              ['Email address', user.email],
-              ...(user.roles.length > 0 ? [['Roles', user.roles.map(roleName).join(', ')] as [string, string]] : []),
-            ]}
-          />
-          <Muted>Ask an administrator if any of this is wrong.</Muted>
-        </Section>
-        <Section title="Password">
-          <PasswordForm
-            currentLabel="Current password"
-            onDone={() => {
-              showMessage('Your password is changed. You are signed out everywhere else.')
-              void refresh()
-            }}
-          />
-        </Section>
-        <SessionsSection />
+        <Stack sx={{ gap: 2.5, alignContent: 'start' }}>
+          <Section title="Details">
+            <Facts
+              items={[
+                ['Full name', user.displayName],
+                ['Username', user.username],
+                ['Email address', user.email],
+                ...(user.roles.length > 0 ? [['Roles', user.roles.map(roleName).join(', ')] as [string, string]] : []),
+              ]}
+            />
+            <Muted>Ask an administrator if any of this is wrong.</Muted>
+          </Section>
+          <SessionsSection key={changes} />
+        </Stack>
+        {!security && !error && <Loading />}
+        {security && (
+          <Section title="Password">
+            {!security.hasPassword && <Muted>You sign in with a passkey only. You can add a password as another way.</Muted>}
+            <PasswordForm
+              currentLabel={security.hasPassword ? 'Current password' : undefined}
+              onDone={() => {
+                showMessage('Your password is changed. You are signed out everywhere else.')
+                void Promise.all([refresh(), changed()])
+              }}
+            />
+          </Section>
+        )}
+        {security && <SecondFactorSection security={security} reload={changed} />}
       </Columns>
     </>
   )
-}
-
-/** Turns what a browser says about itself into words, such as "Chrome on Windows". Order matters, because browsers name each other. */
-export function deviceName(userAgent: string | null) {
-  const match = (names: [RegExp, string][]) => names.find(([pattern]) => pattern.test(userAgent ?? ''))?.[1]
-  const browser = match([[/Edg/, 'Edge'], [/OPR\//, 'Opera'], [/SamsungBrowser/, 'Samsung Internet'], [/Firefox|FxiOS/, 'Firefox'], [/Chrome|CriOS/, 'Chrome'], [/Safari/, 'Safari']])
-  const system = match([[/iPhone/, 'iPhone'], [/iPad/, 'iPad'], [/Android/, 'Android'], [/Windows/, 'Windows'], [/Mac OS X/, 'Mac'], [/CrOS/, 'ChromeOS'], [/Linux/, 'Linux']])
-  return `${browser ?? 'Unknown browser'}${system ? ` on ${system}` : ''}`
 }
 
 function SessionsSection() {

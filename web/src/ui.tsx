@@ -34,6 +34,14 @@ export const roleName = (role: Role) => ROLES.find((r) => r.role === role)!.name
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 export const formatTime = (value: string) => dateTime.format(new Date(value))
 
+/** Turns what a browser says about itself into words, such as "Chrome on Windows". Order matters, because browsers name each other. */
+export function deviceName(userAgent: string | null) {
+  const match = (names: [RegExp, string][]) => names.find(([pattern]) => pattern.test(userAgent ?? ''))?.[1]
+  const browser = match([[/Edg/, 'Edge'], [/OPR\//, 'Opera'], [/SamsungBrowser/, 'Samsung Internet'], [/Firefox|FxiOS/, 'Firefox'], [/Chrome|CriOS/, 'Chrome'], [/Safari/, 'Safari']])
+  const system = match([[/iPhone/, 'iPhone'], [/iPad/, 'iPad'], [/Android/, 'Android'], [/Windows/, 'Windows'], [/Mac OS X/, 'Mac'], [/CrOS/, 'ChromeOS'], [/Linux/, 'Linux']])
+  return `${browser ?? 'Unknown browser'}${system ? ` on ${system}` : ''}`
+}
+
 /** Loads data and offers a way to load it again. Answers that arrive late are ignored. */
 export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
   const [data, setData] = useState<T>()
@@ -112,7 +120,7 @@ export function MessageProvider({ children }: { children: ReactNode }) {
 
 /** The general message of an error. Problems with single fields are shown at the field instead. */
 export function ErrorNotice({ error }: { error?: ApiError }) {
-  if (!error || Object.keys(error.fields).length > 0) return null
+  if (!error || error.code === 'dismissed' || Object.keys(error.fields).length > 0) return null
   return <Alert severity="error">{error.message}</Alert>
 }
 
@@ -306,7 +314,7 @@ export function PageTitle({ title, children }: { title: ReactNode; children?: Re
       <Typography variant="h1" sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5, overflowWrap: 'anywhere' }}>
         {title}
       </Typography>
-      {children && <Stack sx={{ flexDirection: 'row', gap: 1 }}>{children}</Stack>}
+      {children && <Stack sx={{ flexDirection: 'row', flexWrap: 'wrap', gap: 1 }}>{children}</Stack>}
     </Box>
   )
 }

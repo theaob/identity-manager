@@ -8,6 +8,7 @@ import idm.auth.SessionView
 import idm.auth.SignIn
 import idm.auth.SignInThrottle
 import idm.auth.auditTarget
+import idm.auth.randomCode
 import idm.auth.toCurrentUser
 import idm.common.Checks
 import idm.common.Conflict
@@ -64,7 +65,7 @@ class Setup(
     @EventListener(ApplicationReadyEvent::class)
     fun announceCode() {
         if (!required()) return
-        val code = passwords.generateCode()
+        val code = randomCode(4)
         val stored = db.sql("update setup_state set code_hash = :hash where completed_at is null").param("hash", hash(code)).update()
         if (stored > 0) log.warn("\n\n    Setup is not finished. Open the web interface and enter this setup code:\n\n        {}\n", code)
     }

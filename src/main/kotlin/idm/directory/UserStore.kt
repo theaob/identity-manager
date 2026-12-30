@@ -26,7 +26,15 @@ data class Account(
     val authVersion: Int,
     val lastSignInAt: Instant?,
     val createdAt: Instant,
-)
+    val hasApp: Boolean,
+    val hasPasskey: Boolean,
+) {
+    val hasSecondFactor get() = hasApp || hasPasskey
+    val canSignIn get() = passwordHash != null || hasPasskey
+
+    /** Administrators need a second factor, and can do nothing else until they have one. */
+    val mustAddSecondFactor get() = roles.isNotEmpty() && !hasSecondFactor
+}
 
 data class UserInput(val username: String, val email: String, val displayName: String)
 
@@ -93,7 +101,13 @@ class UserStore(private val db: JdbcClient) {
 
     /** Owners who can sign in. Someone who has not accepted the invitation yet does not count. */
     fun activeOwners(): Set<UUID> =
-        db.sql("select r.user_id from user_roles r join users u on u.id = r.user_id where r.role = 'OWNER' and u.status = 'ACTIVE' and u.password_hash is not null")
+        db.sql(
+            """
+            select r.user_id from user_roles r join users u on u.id = r.user_id
+            where r.role = 'OWNER' and u.status = 'ACTIVE'
+              and (u.password_hash is not null or exists(select from passkeys p where p.user_id = u.id))
+            """,
+        )
             .query { rs, _ -> rs.getObject("user_id", UUID::class.java) }.list().toSet()
 
     private fun map(rs: ResultSet, @Suppress("UNUSED_PARAMETER") row: Int) = Account(
@@ -109,10 +123,16 @@ class UserStore(private val db: JdbcClient) {
         authVersion = rs.getInt("auth_version"),
         lastSignInAt = rs.getObject("last_sign_in_at", OffsetDateTime::class.java)?.toInstant(),
         createdAt = rs.getObject("created_at", OffsetDateTime::class.java).toInstant(),
+        hasApp = rs.getBoolean("has_app"),
+        hasPasskey = rs.getBoolean("has_passkey"),
     )
 
     private companion object {
-        const val SELECT =
-            "select u.*, array(select role from user_roles r where r.user_id = u.id) as roles from users u"
+        const val SELECT = """
+            select u.*, array(select role from user_roles r where r.user_id = u.id) as roles,
+                   exists(select from authenticator_apps a where a.user_id = u.id) as has_app,
+                   exists(select from passkeys p where p.user_id = u.id) as has_passkey
+            from users u
+        """
     }
 }

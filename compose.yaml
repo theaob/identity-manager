@@ -26,6 +26,7 @@ services:
       IDM_DB_URL: jdbc:postgresql://db:5432/idm
       IDM_DB_USER: idm
       IDM_DB_PASSWORD: ${IDM_DB_PASSWORD}
+      IDM_SECRET_KEY: ${IDM_SECRET_KEY:?Set IDM_SECRET_KEY in the file .env. See README.md}
       IDM_FORWARD_HEADERS: ${IDM_FORWARD_HEADERS:-none}
       IDM_PUBLIC_URL: ${IDM_PUBLIC_URL:-http://localhost:${IDM_HTTP_PORT:-8080}}
       IDM_MAIL_HOST: ${IDM_MAIL_HOST:-}

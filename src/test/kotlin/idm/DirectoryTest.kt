@@ -54,7 +54,10 @@ class DirectoryTest : AppTest() {
         owner.post("/api/users/${person.id}/enable")
         assertThat(person.browser.get("/api/users").status).describedAs("old session stays dead").isEqualTo(401)
 
-        val again = browser().also { assertThat(it.signIn(person.username, person.password).status).isEqualTo(200) }
+        val again = browser().also {
+            assertThat(it.signIn(person.username, person.password).status).isEqualTo(200)
+            assertThat(enterCode(it, person.username, person.appSecret!!).status).isEqualTo(200)
+        }
         val token = linkFor(person.id)
         assertThat(again.get("/api/session")["user"].isNull).isTrue()
         assertThat(browser().signIn(person.username, person.password).status).isEqualTo(401)

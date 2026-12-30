@@ -10,6 +10,29 @@ export interface CurrentUser {
   roles: Role[]
   permissions: Permission[]
   mustChangePassword: boolean
+  mustAddSecondFactor: boolean
+}
+/** After the right password, `secondFactor` says what else the person can use to finish signing in. */
+export interface SessionView {
+  user: CurrentUser | null
+  secondFactor: { app: boolean; passkey: boolean } | null
+}
+export interface Passkey {
+  id: string
+  name: string
+  createdAt: string
+  lastUsedAt: string | null
+}
+export interface Security {
+  hasPassword: boolean
+  appAddedAt: string | null
+  passkeys: Passkey[]
+  recoveryCodesLeft: number
+}
+export interface FactorAdded {
+  session: SessionView
+  /** Only with the first second factor. */
+  recoveryCodes: string[] | null
 }
 export interface User {
   id: string
@@ -20,6 +43,7 @@ export interface User {
   roles: Role[]
   /** Still has to choose a password. */
   waiting: boolean
+  hasSecondFactor: boolean
   lastSignInAt: string | null
   createdAt: string
 }
@@ -83,6 +107,7 @@ export interface MySession {
 }
 export interface Settings {
   mail: boolean
+  passkeyOrigin: string | null
 }
 
 export class ApiError extends Error {
@@ -125,7 +150,7 @@ export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', p
   if (response.status === 204) return undefined as T
   const data = await response.json().catch(() => null)
   if (!response.ok) {
-    if (data?.code === 'signed_out' || data?.code === 'password_change_required') onSessionChange()
+    if (['signed_out', 'password_change_required', 'second_factor_required'].includes(data?.code)) onSessionChange()
     throw new ApiError(response.status, data?.code ?? 'unknown', data?.message ?? 'Something went wrong on the server.', data?.fields)
   }
   return data as T

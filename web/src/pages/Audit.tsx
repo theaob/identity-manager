@@ -26,6 +26,13 @@ const ACTIONS: Record<string, string> = {
   'user.password_reset': 'Reset password',
   'user.reset_requested': 'Asked for a password link',
   'user.password_chosen': 'Chose a password with a link',
+  'user.passkey_chosen': 'Chose a passkey with a link',
+  'user.app_added': 'Set up an authenticator app',
+  'user.app_removed': 'Removed the authenticator app',
+  'user.passkey_added': 'Added a passkey',
+  'user.passkey_removed': 'Removed a passkey',
+  'user.recovery_codes_replaced': 'Made new recovery codes',
+  'user.second_factor_removed': 'Removed second factor',
   'user.recovery_started': 'Started recovery on the server',
   'user.password_changed': 'Changed own password',
   'user.roles_changed': 'Changed roles',
@@ -40,11 +47,13 @@ const ACTIONS: Record<string, string> = {
 const FAILURES: Record<string, string> = {
   unknown_account: 'No such account',
   wrong_password: 'Wrong password',
+  wrong_code: 'Wrong code',
   account_disabled: 'Account is disabled',
   no_active_account: 'No active account',
   too_many_requests: 'Too many requests',
   mail_failed: 'The email could not be sent',
 }
+const METHODS: Record<string, string> = { password: 'Password', app: 'Password and authenticator app', recovery_code: 'Password and recovery code', passkey: 'Passkey', link: 'One-time link' }
 const PURPOSES: Record<string, string> = { INVITATION: 'Invitation', RESET: 'Password link', RECOVERY: 'Recovery on the server' }
 const FIELDS: Record<string, string> = { username: 'Username', email: 'Email', displayName: 'Name', name: 'Name', description: 'Description' }
 
@@ -54,8 +63,10 @@ function describe({ action, details }: AuditEvent): string {
     const [before, after] = (details.roles as Role[][]).map((roles) => roles.map(roleName).join(', ') || 'none')
     return `${before} → ${after}`
   }
+  if (typeof details.method === 'string') return METHODS[details.method] ?? details.method
   if (typeof details.purpose === 'string') return PURPOSES[details.purpose] ?? details.purpose
   if (typeof details.user === 'string') return details.user
+  if (typeof details.passkey === 'string') return details.passkey
   if (typeof details.group === 'string') return details.group
   return Object.entries(details)
     .filter(([key, value]) => FIELDS[key] && Array.isArray(value))

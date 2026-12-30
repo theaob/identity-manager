@@ -48,7 +48,7 @@ class MySessions(
     }.sortedWith(compareByDescending<MySession> { it.current }.thenByDescending { it.lastUsedAt })
 
     fun end(actor: Actor, id: String) {
-        val session = active(actor).firstOrNull { publicId(it.id) == id } ?: throw NotFound("session")
+        val session = active(actor).firstOrNull { publicId(it.id) == id } ?: throw NotFound("The session")
         end(actor, listOf(session))
     }
 

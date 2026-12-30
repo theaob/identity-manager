@@ -1,17 +1,19 @@
 import Alert from '@mui/material/Alert'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
+import Divider from '@mui/material/Divider'
 import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import Typography from '@mui/material/Typography'
 import { useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router'
-import { api, type CurrentUser, type LinkPurpose } from '../api'
+import { api, type CurrentUser, type FactorAdded, type LinkPurpose, type SessionView, type Settings } from '../api'
 import { Brand } from '../Brand'
-import { ErrorNotice, Field, Form, Loading, Muted, PasswordField, useAction, useLoad, useTitle } from '../ui'
+import { createPasskey, getPasskey, passkeysWork } from '../passkeys'
+import { deviceName, ErrorNotice, Field, Form, Loading, Muted, PasswordField, useAction, useLoad, useTitle } from '../ui'
+import { CodesText } from './Security'
 
-type Done = (user: CurrentUser) => void
-type SessionView = { user: CurrentUser }
+type Done = (view: SessionView) => void
 const PASSWORD_HINT = 'At least 12 characters. A few unrelated words work well.'
 const PLAIN = { htmlInput: { autoCapitalize: 'none', spellCheck: false } }
 
@@ -30,13 +32,13 @@ export function EntryLayout({ title, children }: { title: string; children: Reac
   )
 }
 
-export function SignInPage({ mail, onDone }: { mail: boolean; onDone: Done }) {
+export function SignInPage({ settings, onDone }: { settings: Settings; onDone: Done }) {
   useTitle('Sign in')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [forgot, setForgot] = useState(false)
   const { busy, error, run } = useAction()
-  const submit = () => run(async () => onDone((await api<SessionView>('POST', '/session', { username, password })).user))
+  const submit = () => run(async () => onDone(await api<SessionView>('POST', '/session', { username, password })))
   if (forgot) return <ForgotPage login={username} onBack={() => setForgot(false)} />
   return (
     <EntryLayout title="Sign in">
@@ -48,11 +50,71 @@ export function SignInPage({ mail, onDone }: { mail: boolean; onDone: Done }) {
           Sign in
         </Button>
       </Form>
-      {mail ? (
+      {passkeysWork(settings) && (
+        <Button variant="outlined" disabled={busy} onClick={() => run(async () => onDone(await signInWithPasskey()))}>
+          Sign in with a passkey
+        </Button>
+      )}
+      {settings.mail ? (
         <Button onClick={() => setForgot(true)}>Forgot password?</Button>
       ) : (
         <Muted>Forgot your password? Ask an administrator for a link to choose a new one.</Muted>
       )}
+    </EntryLayout>
+  )
+}
+
+async function signInWithPasskey() {
+  const credential = await getPasskey(await api('POST', '/session/passkey/options'))
+  return api<SessionView>('POST', '/session/passkey', { credential })
+}
+
+/** Shown when the password was right and the account has a second factor. */
+export function SecondStepPage({ choice, settings, onDone, onCancel }: { choice: { app: boolean; passkey: boolean }; settings: Settings; onDone: Done; onCancel: () => void }) {
+  useTitle('Sign in')
+  const passkey = choice.passkey && passkeysWork(settings)
+  const [recovery, setRecovery] = useState(!choice.app && !passkey)
+  const [code, setCode] = useState('')
+  const { busy, error, run } = useAction()
+  const showsCode = recovery || choice.app
+  return (
+    <EntryLayout title="Second step">
+      <ErrorNotice error={error} />
+      {passkey && !recovery && (
+        <Button variant={choice.app ? 'outlined' : 'contained'} size="large" disabled={busy} onClick={() => run(async () => onDone(await signInWithPasskey()))}>
+          Use your passkey
+        </Button>
+      )}
+      {showsCode && (
+        <Form onSubmit={() => run(async () => onDone(await api<SessionView>('POST', '/session/code', { code })))}>
+          <Field
+            key={`${recovery}`}
+            label={recovery ? 'Recovery code' : 'Code from your authenticator app'}
+            hint={recovery ? 'One of the codes you saved when you set up your second factor.' : undefined}
+            value={code}
+            onChange={setCode}
+            error={error?.fields.code}
+            autoFocus
+            slotProps={recovery ? { htmlInput: { autoCapitalize: 'none', spellCheck: false, autoComplete: 'off' } } : { htmlInput: { inputMode: 'numeric', autoComplete: 'one-time-code' } }}
+          />
+          <Button type="submit" variant="contained" size="large" loading={busy}>
+            Continue
+          </Button>
+        </Form>
+      )}
+      {recovery ? (
+        <Muted>No code left? Ask an administrator to remove your second factor.</Muted>
+      ) : (
+        <Button
+          onClick={() => {
+            setRecovery(true)
+            setCode('')
+          }}
+        >
+          Use a recovery code
+        </Button>
+      )}
+      <Button onClick={onCancel}>Back to sign in</Button>
     </EntryLayout>
   )
 }
@@ -89,17 +151,33 @@ function ForgotPage({ login: initial, onBack }: { login: string; onBack: () => v
 }
 
 /** Opened with a one-time link. The token is the part of the address after #. */
-export function LinkPage({ onDone, onLeave }: { onDone: Done; onLeave: () => void }) {
+export function LinkPage({ settings, onDone, onLeave }: { settings: Settings; onDone: Done; onLeave: () => void }) {
   useTitle('Choose a password')
   const token = useLocation().hash.slice(1)
-  const link = useLoad(() => api<{ purpose: LinkPurpose; username: string; displayName: string }>('POST', '/links/check', { token }), [token])
+  const link = useLoad(() => api<{ purpose: LinkPurpose; username: string; displayName: string; canUsePasskey: boolean }>('POST', '/links/check', { token }), [token])
   const [password, setPassword] = useState('')
   const [repeated, setRepeated] = useState('')
   const [mismatch, setMismatch] = useState(false)
+  const [added, setAdded] = useState<FactorAdded>()
   const { busy, error, run } = useAction()
   const submit = async () => {
     setMismatch(password !== repeated)
-    if (password === repeated) await run(async () => onDone((await api<SessionView>('POST', '/links/password', { token, password })).user))
+    if (password === repeated) await run(async () => onDone(await api<SessionView>('POST', '/links/password', { token, password })))
+  }
+  const usePasskey = () =>
+    run(async () => {
+      const credential = await createPasskey(await api('POST', '/links/passkey/options', { token }))
+      setAdded(await api<FactorAdded>('POST', '/links/passkey', { token, name: deviceName(navigator.userAgent), credential }))
+    })
+  if (added) {
+    return (
+      <EntryLayout title="Save your recovery codes">
+        <CodesText codes={added.recoveryCodes!} />
+        <Button variant="contained" size="large" onClick={() => onDone(added.session)}>
+          I have saved them
+        </Button>
+      </EntryLayout>
+    )
   }
   const problem = link.error ?? (error?.code === 'link_unusable' ? error : undefined)
   if (problem) {
@@ -111,7 +189,7 @@ export function LinkPage({ onDone, onLeave }: { onDone: Done; onLeave: () => voi
     )
   }
   if (!link.data) return <Loading />
-  const { purpose, username, displayName } = link.data
+  const { purpose, username, displayName, canUsePasskey } = link.data
   return (
     <EntryLayout title="Choose your password">
       <Typography variant="body2">{purpose === 'INVITATION' ? `Welcome, ${displayName}. This password is for your new account.` : `Hello, ${displayName}. You are signed out everywhere else when you save.`}</Typography>
@@ -124,6 +202,15 @@ export function LinkPage({ onDone, onLeave }: { onDone: Done; onLeave: () => voi
           Save password
         </Button>
       </Form>
+      {canUsePasskey && passkeysWork(settings) && (
+        <>
+          <Divider>or</Divider>
+          <Button variant="outlined" disabled={busy} onClick={usePasskey}>
+            Use a passkey instead
+          </Button>
+          <Muted>You then sign in with your fingerprint, face or PIN, without a password.</Muted>
+        </>
+      )}
     </EntryLayout>
   )
 }
@@ -137,7 +224,7 @@ export function SetupPage({ onDone }: { onDone: Done }) {
     onChange: (value: string) => setForm((f) => ({ ...f, [name]: value })),
     error: error?.fields[name],
   })
-  const submit = () => run(async () => onDone((await api<SessionView>('POST', '/setup', form)).user))
+  const submit = () => run(async () => onDone(await api<SessionView>('POST', '/setup', form)))
   return (
     <EntryLayout title="Create the first owner">
       <Typography variant="body2">Owners can do everything, including adding other administrators.</Typography>
@@ -157,18 +244,18 @@ export function SetupPage({ onDone }: { onDone: Done }) {
 }
 
 /** Shown after signing in with a temporary password. */
-export function NewPasswordPage({ user, onDone, onSignOut }: { user: CurrentUser; onDone: Done; onSignOut: () => Promise<void> }) {
+export function NewPasswordPage({ user, onDone, onSignOut }: { user: CurrentUser; onDone: Done; onSignOut: () => void }) {
   useTitle('Choose a password')
   return (
     <EntryLayout title="Choose your password">
       <Alert severity="info">Welcome, {user.displayName}. Replace your temporary password to continue.</Alert>
       <PasswordForm currentLabel="Temporary password" onDone={onDone} />
-      <Button onClick={() => void api('DELETE', '/session').then(onSignOut, onSignOut)}>Sign out</Button>
+      <Button onClick={onSignOut}>Sign out</Button>
     </EntryLayout>
   )
 }
 
-export function PasswordForm({ currentLabel, onDone }: { currentLabel: string; onDone: Done }) {
+export function PasswordForm({ currentLabel, onDone }: { currentLabel?: string; onDone: Done }) {
   const [currentPassword, setCurrent] = useState('')
   const [newPassword, setNew] = useState('')
   const [repeated, setRepeated] = useState('')
@@ -177,17 +264,17 @@ export function PasswordForm({ currentLabel, onDone }: { currentLabel: string; o
   const submit = async () => {
     setMismatch(newPassword !== repeated)
     if (newPassword !== repeated) return
-    const saved = await run(async () => onDone((await api<SessionView>('POST', '/me/password', { currentPassword, newPassword })).user))
+    const saved = await run(async () => onDone(await api<SessionView>('POST', '/me/password', { currentPassword, newPassword })))
     if (saved) [setCurrent, setNew, setRepeated].forEach((clear) => clear(''))
   }
   return (
     <Form onSubmit={submit}>
       <ErrorNotice error={error} />
-      <PasswordField label={currentLabel} value={currentPassword} onChange={setCurrent} error={error?.fields.currentPassword} autoComplete="current-password" />
+      {currentLabel && <PasswordField label={currentLabel} value={currentPassword} onChange={setCurrent} error={error?.fields.currentPassword} autoComplete="current-password" />}
       <PasswordField label="New password" hint={PASSWORD_HINT} value={newPassword} onChange={setNew} error={error?.fields.newPassword} autoComplete="new-password" />
       <PasswordField label="New password again" value={repeated} onChange={setRepeated} error={mismatch ? 'The two passwords are different.' : undefined} autoComplete="new-password" />
       <Button type="submit" variant="contained" loading={busy}>
-        Change password
+        {currentLabel ? 'Change password' : 'Add password'}
       </Button>
     </Form>
   )

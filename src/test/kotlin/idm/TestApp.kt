@@ -9,6 +9,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.junit.jupiter.api.BeforeEach
+import idm.auth.Totp
 import org.springframework.test.context.DynamicPropertyRegistrar
 import org.testcontainers.postgresql.PostgreSQLContainer
 import com.icegreen.greenmail.util.GreenMail
@@ -36,6 +37,7 @@ class Database {
         registry.add("idm.mail.from") { "idm@example.test" }
         registry.add("idm.mail.security") { "none" }
         registry.add("idm.public-url") { "https://id.example.test/" }
+        registry.add("idm.secret-key") { "only-for-tests-".repeat(3) }
     }
 }
 
@@ -80,7 +82,8 @@ class Browser(private val base: String) {
     }
 }
 
-class Person(val id: String, val username: String, val password: String, val browser: Browser)
+/** [appSecret] is the key in their authenticator app, which people with a role need. */
+class Person(val id: String, val username: String, val password: String, val browser: Browser, val appSecret: ByteArray?)
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(Database::class)
@@ -103,8 +106,33 @@ abstract class AppTest {
             check(browser().post("/api/setup", OWNER + ("code" to CODE)).status == 201)
         }
         owner = browser()
-        check(owner.signIn("root", OWNER_PASSWORD).status == 200)
+        val step = owner.signIn("root", OWNER_PASSWORD)
+        if (step["user"].isNull) enterCode(owner, "root", ownerAppSecret!!) else ownerAppSecret = addApp(owner)
+        check(owner.get("/api/users").status == 200)
     }
+
+    /** Sets up an authenticator app for whoever is signed in, and returns its key. */
+    protected fun addApp(browser: Browser): ByteArray {
+        val key = browser.post("/api/me/app/start").text("key")
+        val secret = unBase32(key)
+        val added = browser.post("/api/me/app", mapOf("code" to Totp.code(secret, Totp.step())))
+        check(added.status == 200) { "adding an app failed: ${added.body}" }
+        return secret
+    }
+
+    protected fun enterCode(browser: Browser, username: String, secret: ByteArray): Reply {
+        allowSameCodeAgain(username)
+        return browser.post("/api/session/code", mapOf("code" to Totp.code(secret, Totp.step())))
+    }
+
+    /** Tests cannot wait 30 seconds for the next code. */
+    protected fun allowSameCodeAgain(username: String) {
+        db.sql("update authenticator_apps set last_step = 0 where user_id = (select id from users where username = :name)").param("name", username).update()
+    }
+
+    private fun unBase32(key: String): ByteArray =
+        key.map { "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(it).toString(2).padStart(5, '0') }.joinToString("")
+            .chunked(8).filter { it.length == 8 }.map { it.toInt(2).toByte() }.toByteArray()
 
     protected fun setCode() {
         db.sql("update setup_state set completed_at = null, code_hash = encode(sha256(:code::bytea), 'hex')").param("code", CODE).update()
@@ -121,7 +149,7 @@ abstract class AppTest {
         val password = "correct horse $id"
         val chosen = browser.post("/api/links/password", mapOf("token" to linkFor(id), "password" to password))
         check(chosen.status == 200) { "choosing a password failed: ${chosen.body}" }
-        return Person(id, name, password, browser)
+        return Person(id, name, password, browser, if (roles.isEmpty()) null else addApp(browser))
     }
 
     /** Has an administrator make a link to pass on by hand, and returns its token. */
@@ -132,6 +160,7 @@ abstract class AppTest {
         const val CODE = "test-setup-code"
         const val OWNER_PASSWORD = "a long first password"
         val OWNER = mapOf("username" to "root", "email" to "root@example.test", "displayName" to "First Owner", "password" to OWNER_PASSWORD)
+        private var ownerAppSecret: ByteArray? = null
         private val counter = AtomicInteger()
     }
 }

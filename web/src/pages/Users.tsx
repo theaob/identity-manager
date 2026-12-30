@@ -199,7 +199,7 @@ function UserView({ user, reload }: { user: User; reload: () => Promise<void> })
   const isSelf = session.user.id === user.id
   // The server enforces the same rule: only owners may change accounts that hold a role.
   const canEdit = session.can('MANAGE_USERS') && (user.roles.length === 0 || session.can('MANAGE_ROLES'))
-  const [dialog, setDialog] = useState<'reset' | 'status' | null>(null)
+  const [dialog, setDialog] = useState<'reset' | 'status' | 'factor' | null>(null)
   const [link, setLink] = useState<LinkDelivery>()
   const [byEmail, setByEmail] = useState(session.settings.mail)
   const invited = !user.lastSignInAt
@@ -225,6 +225,11 @@ function UserView({ user, reload }: { user: User; reload: () => Promise<void> })
             {active && (
               <Button variant="outlined" onClick={() => setDialog('reset')}>
                 {invited ? 'New invitation' : 'Reset password'}
+              </Button>
+            )}
+            {user.hasSecondFactor && (
+              <Button variant="outlined" onClick={() => setDialog('factor')}>
+                Remove second factor
               </Button>
             )}
             <Button variant="outlined" color={active ? 'error' : 'primary'} onClick={() => setDialog('status')}>
@@ -268,6 +273,20 @@ function UserView({ user, reload }: { user: User; reload: () => Promise<void> })
           {invited
             ? 'They get a new link to choose their own password. Earlier links stop working.'
             : 'Their password stops working and they are signed out everywhere. They get a link to choose a new one.'}
+        </ConfirmDialog>
+      )}
+      {dialog === 'factor' && (
+        <ConfirmDialog
+          title={`Remove the second factor of ${user.displayName}?`}
+          confirm="Remove second factor"
+          danger
+          onClose={() => setDialog(null)}
+          action={async () => {
+            await api('POST', `/users/${user.id}/remove-second-factor`)
+            await changed('Second factor removed.')
+          }}
+        >
+          Do this when they lost their phone or passkey. Their authenticator app, passkeys and recovery codes stop working, and they are signed out everywhere. Make sure it is really them who asks.
         </ConfirmDialog>
       )}
       {dialog === 'status' && (
