@@ -40,8 +40,8 @@ data class AuditPage(val items: List<AuditEvent>, val nextBefore: Long?)
 @Service
 class Audit(private val db: JdbcClient, private val json: JsonMapper) {
 
-    fun record(actor: Actor, action: String, target: AuditTarget? = null, details: Map<String, Any?> = emptyMap()) =
-        insert(action, true, actor.id, actor.username, target, actor.ip, details)
+    fun record(actor: Actor, action: String, target: AuditTarget? = null, details: Map<String, Any?> = emptyMap(), succeeded: Boolean = true) =
+        insert(action, succeeded, actor.id, actor.username, target, actor.ip, details)
 
     /** For events with no signed-in user, such as a failed sign-in. */
     fun recordAnonymous(

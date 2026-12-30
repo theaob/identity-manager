@@ -1,9 +1,7 @@
 package idm.common
 
-import idm.IdmProperties
 import idm.auth.ActorFilter
-import idm.auth.BrowserSessions
-import idm.directory.UserStore
+import idm.auth.SignedIn
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.io.Resource
@@ -31,9 +29,7 @@ class SecurityConfig {
     @Bean
     fun securityFilterChain(
         http: HttpSecurity,
-        users: UserStore,
-        sessions: BrowserSessions,
-        properties: IdmProperties,
+        signedIn: SignedIn,
         json: JsonMapper,
     ): SecurityFilterChain {
         http.authorizeHttpRequests {
@@ -47,7 +43,7 @@ class SecurityConfig {
             it.anyRequest().denyAll()
         }
         http.csrf { it.spa() }
-        http.addFilterBefore(ActorFilter(users, sessions, properties, json), AnonymousAuthenticationFilter::class.java)
+        http.addFilterBefore(ActorFilter(signedIn, json), AnonymousAuthenticationFilter::class.java)
         http.requestCache { it.disable() }
         http.logout { it.disable() }
         http.headers { headers ->
@@ -95,7 +91,7 @@ class WebConfig : WebMvcConfigurer {
             .addResolver(object : PathResourceResolver() {
                 override fun getResource(resourcePath: String, location: Resource): Resource? =
                     super.getResource(resourcePath, location)
-                        ?: if (resourcePath.startsWith("api/") || resourcePath.startsWith("actuator/")) null
+                        ?: if (NOT_PAGES.any(resourcePath::startsWith)) null
                         else super.getResource("index.html", location)
             })
             .addTransformer { request, resource, chain ->
@@ -107,6 +103,9 @@ class WebConfig : WebMvcConfigurer {
             }
     }
 }
+
+/** Addresses for programs. A wrong one gets "not found" and not the start page. */
+private val NOT_PAGES = listOf("api/", "actuator/", "oauth2/", ".well-known/")
 
 private const val STYLE_NONCE = "idm.styleNonce"
 private val random = SecureRandom()

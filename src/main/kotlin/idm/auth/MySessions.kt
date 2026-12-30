@@ -4,6 +4,7 @@ import idm.IdmProperties
 import idm.audit.Audit
 import idm.audit.AuditTarget
 import idm.common.NotFound
+import idm.common.sha256
 import idm.directory.UserStore
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.HttpStatus
@@ -18,9 +19,7 @@ import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
-import java.security.MessageDigest
 import java.time.Instant
-import java.util.HexFormat
 
 data class MySession(
     /** A hash, because the real session ID would let someone take the session over. */
@@ -71,7 +70,7 @@ class MySessions(
     }
 
     private fun publicId(id: String) =
-        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(id.toByteArray())).take(32)
+        sha256(id).take(32)
 }
 
 @RestController

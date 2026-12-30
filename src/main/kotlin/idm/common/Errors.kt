@@ -55,6 +55,7 @@ class ErrorHandler {
         val fields = when {
             "users_username_key" in index -> mapOf("username" to "This username is already taken.")
             "users_email_key" in index -> mapOf("email" to "Another account already uses this email address.")
+            "applications_name_key" in index -> mapOf("name" to "An application with this name already exists.")
             "groups_name_key" in index -> mapOf("name" to "A group with this name already exists.")
             else -> {
                 log.error("Unexpected duplicate key", e)

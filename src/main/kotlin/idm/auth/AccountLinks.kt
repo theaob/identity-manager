@@ -7,6 +7,8 @@ import idm.common.Checks
 import idm.common.Conflict
 import idm.common.ErrorBody
 import idm.common.Mail
+import idm.common.randomToken
+import idm.common.sha256
 import idm.directory.Account
 import idm.directory.AccountStatus
 import idm.directory.UserStore
@@ -26,13 +28,9 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 import tools.jackson.databind.JsonNode
-import java.security.MessageDigest
-import java.security.SecureRandom
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
-import java.util.Base64
-import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -49,13 +47,13 @@ data class IssuedLink(val token: String, val purpose: LinkPurpose, val expiresAt
 class LinkStore(private val db: JdbcClient) {
 
     fun issue(userId: UUID, purpose: LinkPurpose, lifetime: Duration): IssuedLink {
-        val token = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
+        val token = randomToken()
         val expiresAt = db.sql(
             """
             insert into account_links (token_hash, user_id, purpose, expires_at)
             values (:hash, :userId, :purpose, now() + make_interval(secs => :seconds)) returning expires_at
             """,
-        ).param("hash", hash(token)).param("userId", userId).param("purpose", purpose.name).param("seconds", lifetime.toSeconds().toDouble())
+        ).param("hash", sha256(token)).param("userId", userId).param("purpose", purpose.name).param("seconds", lifetime.toSeconds().toDouble())
             .query(OffsetDateTime::class.java).single().toInstant()
         return IssuedLink(token, purpose, expiresAt)
     }
@@ -63,7 +61,7 @@ class LinkStore(private val db: JdbcClient) {
     /** Finds a link that still works. */
     fun find(token: String): Pair<UUID, LinkPurpose>? =
         db.sql("select user_id, purpose from account_links where token_hash = :hash and expires_at > now()")
-            .param("hash", hash(token))
+            .param("hash", sha256(token))
             .query { rs, _ -> rs.getObject("user_id", UUID::class.java) to LinkPurpose.valueOf(rs.getString("purpose")) }
             .optional().orElse(null)
 
@@ -78,14 +76,6 @@ class LinkStore(private val db: JdbcClient) {
     @Scheduled(fixedDelay = 3_600_000, initialDelay = 90_000)
     fun removeExpired() {
         db.sql("delete from account_links where expires_at < now() - interval '1 day'").update()
-    }
-
-    // The token is random and long, so a plain hash is enough.
-    private fun hash(token: String): String =
-        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.toByteArray()))
-
-    private companion object {
-        val random = SecureRandom()
     }
 }
 

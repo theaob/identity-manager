@@ -45,7 +45,7 @@ class Database {
 val mailbox = GreenMail(ServerSetup(ServerSocket(0).use { it.localPort }, "localhost", "smtp")).also { it.start() }
 
 data class Reply(val status: Int, val body: JsonNode?, val headers: java.net.http.HttpHeaders, val content: String) {
-    operator fun get(path: String): JsonNode = body!!.at("/" + path.replace('.', '/'))
+    operator fun get(path: String): JsonNode = body!!.at(if (path.isEmpty()) "" else "/" + path.replace('.', '/'))
     fun text(path: String): String = this[path].asString()
 }
 
@@ -60,7 +60,7 @@ class Browser(private val base: String) {
     }
 
     fun cookie(name: String): String? = cookies.cookieStore.cookies.firstOrNull { it.name == name }?.value
-    fun get(path: String) = send("GET", path, null)
+    fun get(path: String, headers: Map<String, String> = emptyMap()) = send("GET", path, null, headers)
     fun head(path: String) = send("HEAD", path, null)
     fun post(path: String, body: Any? = null) = send("POST", path, body)
     fun put(path: String, body: Any? = null) = send("PUT", path, body)
@@ -68,19 +68,30 @@ class Browser(private val base: String) {
 
     fun signIn(login: String, password: String) = post("/api/session", mapOf("username" to login, "password" to password))
 
-    private fun send(method: String, path: String, body: Any?): Reply {
+    /** Sends a form, as applications do when they fetch tokens. */
+    fun form(path: String, content: String, authorization: String?): Reply {
+        val request = HttpRequest.newBuilder(URI(base + path)).POST(HttpRequest.BodyPublishers.ofString(content)).header("Content-Type", "application/x-www-form-urlencoded")
+        authorization?.let { request.header("Authorization", it) }
+        return reply(request.build())
+    }
+
+    private fun send(method: String, path: String, body: Any?, headers: Map<String, String> = emptyMap()): Reply {
         val content = body?.let { HttpRequest.BodyPublishers.ofString(json.writeValueAsString(it)) } ?: HttpRequest.BodyPublishers.noBody()
         val request = HttpRequest.newBuilder(URI(base + path)).method(method, content).header("Content-Type", "application/json")
         if (sendCsrf) cookie("XSRF-TOKEN")?.let { request.header("X-XSRF-TOKEN", it) }
-        val response = http.send(request.build(), HttpResponse.BodyHandlers.ofString())
-        val isJson = response.headers().firstValue("Content-Type").orElse("").contains("json")
-        return Reply(response.statusCode(), if (isJson && method != "HEAD") json.readTree(response.body()) else null, response.headers(), response.body())
+        headers.forEach(request::header)
+        return reply(request.build())
     }
 
-    private companion object {
-        val json = JsonMapper()
+    private fun reply(request: HttpRequest): Reply {
+        val response = http.send(request, HttpResponse.BodyHandlers.ofString())
+        val isJson = response.headers().firstValue("Content-Type").orElse("").contains("json")
+        return Reply(response.statusCode(), if (isJson && request.method() != "HEAD") json.readTree(response.body()) else null, response.headers(), response.body())
     }
+
 }
+
+val json = JsonMapper()
 
 /** [appSecret] is the key in their authenticator app, which people with a role need. */
 class Person(val id: String, val username: String, val password: String, val browser: Browser, val appSecret: ByteArray?)

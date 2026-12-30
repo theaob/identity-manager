@@ -12,6 +12,7 @@ enum class Permission(vararg roles: Role) {
     READ_DIRECTORY(Role.OWNER, Role.USER_ADMIN, Role.APP_ADMIN, Role.AUDITOR),
     MANAGE_USERS(Role.OWNER, Role.USER_ADMIN),
     MANAGE_ROLES(Role.OWNER),
+    MANAGE_APPLICATIONS(Role.OWNER, Role.APP_ADMIN),
     READ_AUDIT(Role.OWNER, Role.AUDITOR);
 
     val roles: Set<Role> = roles.toSet()

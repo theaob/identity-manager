@@ -1,12 +1,11 @@
 package idm.auth
 
+import idm.common.sha256
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
-import java.security.MessageDigest
 import java.time.Duration
-import java.util.HexFormat
 import kotlin.math.min
 
 /**
@@ -81,7 +80,7 @@ class SignInThrottle(private val db: JdbcClient) {
 
     /** Hashed so that keys have a fixed size and mistyped passwords in the name field are not stored. */
     private fun hash(vararg parts: String): String =
-        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(parts.joinToString("\u0000").toByteArray()))
+        sha256(parts.joinToString("\u0000"))
 
     @Scheduled(fixedDelay = 3_600_000, initialDelay = 60_000)
     fun removeOldCounters() {

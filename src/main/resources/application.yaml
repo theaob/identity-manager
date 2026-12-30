@@ -12,6 +12,8 @@ spring:
 server:
   shutdown: graceful
   error.include-message: never
+  # A proxy in front may use https while this server does not, so redirects must not name the scheme.
+  tomcat.use-relative-redirects: true
   servlet.session.cookie:
     name: IDM_SESSION
     http-only: true

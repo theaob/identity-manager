@@ -117,6 +117,10 @@ class BrowserSessions {
         }
     }
 
+    /** When the person last typed their password or used their passkey. */
+    fun provedAt(request: HttpServletRequest): Instant =
+        Instant.ofEpochMilli(request.session.getAttribute(PROVED_AT) as? Long ?: request.session.creationTime)
+
     fun end(request: HttpServletRequest) {
         request.getSession(false)?.invalidate()
         SecurityContextHolder.clearContext()
@@ -133,45 +137,49 @@ class BrowserSessions {
     }
 }
 
+/** Finds out who a session belongs to, using the account as it is now. */
+@Component
+class SignedIn(private val users: UserStore, private val sessions: BrowserSessions, private val properties: IdmProperties) {
+    /** Ends the session and returns null if it is too old, or if the account was disabled or reset since. */
+    fun account(request: HttpServletRequest): Account? {
+        val principal = SecurityContextHolder.getContext().authentication?.principal as? SessionPrincipal ?: return null
+        val account = users.find(principal.userId)
+        val started = request.getSession(false)?.creationTime ?: 0
+        val expired = Instant.ofEpochMilli(started).plus(properties.sessionMaxAge) < Instant.now()
+        if (account == null || expired || account.status != AccountStatus.ACTIVE || account.authVersion != principal.authVersion) {
+            sessions.end(request)
+            return null
+        }
+        return account
+    }
+}
+
 /**
  * Turns the session into an [Actor] on every API request, using the account as it is now.
  * Disabling someone, changing their roles or resetting their password therefore works at once.
  */
-class ActorFilter(
-    private val users: UserStore,
-    private val sessions: BrowserSessions,
-    private val properties: IdmProperties,
-    private val json: JsonMapper,
-) : OncePerRequestFilter() {
+class ActorFilter(private val signedIn: SignedIn, private val json: JsonMapper) : OncePerRequestFilter() {
 
     override fun shouldNotFilter(request: HttpServletRequest) = !request.requestURI.startsWith("/api/")
 
     override fun doFilterInternal(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
-        val principal = SecurityContextHolder.getContext().authentication?.principal as? SessionPrincipal
-        if (principal != null) {
-            val account = users.find(principal.userId)
-            val started = request.getSession(false)?.creationTime ?: 0
-            val expired = Instant.ofEpochMilli(started).plus(properties.sessionMaxAge) < Instant.now()
-            if (account == null || expired || account.status != AccountStatus.ACTIVE || account.authVersion != principal.authVersion) {
-                sessions.end(request)
-            } else {
-                val actor = Actor(account.id, account.username, account.roles, account.mustChangePassword, request.remoteAddr, account.authVersion)
-                val context = SecurityContextHolder.createEmptyContext()
-                context.authentication = UsernamePasswordAuthenticationToken.authenticated(actor, null, emptyList())
-                SecurityContextHolder.setContext(context)
-                val problem = when {
-                    account.mustChangePassword && request.requestURI !in ALLOWED_WITH_TEMPORARY_PASSWORD ->
-                        ErrorBody("password_change_required", "Choose a new password first.")
-                    account.mustAddSecondFactor && ALLOWED_WITHOUT_SECOND_FACTOR.none { request.requestURI == it || request.requestURI.startsWith("$it/") } ->
-                        ErrorBody("second_factor_required", "Add a second factor first.")
-                    else -> null
-                }
-                if (problem != null) {
-                    response.status = HttpStatus.FORBIDDEN.value()
-                    response.contentType = MediaType.APPLICATION_JSON_VALUE
-                    json.writeValue(response.outputStream, problem)
-                    return
-                }
+        val account = signedIn.account(request)
+        if (account != null) {
+            val context = SecurityContextHolder.createEmptyContext()
+            context.authentication = UsernamePasswordAuthenticationToken.authenticated(account.asActor(request.remoteAddr), null, emptyList())
+            SecurityContextHolder.setContext(context)
+            val problem = when {
+                account.mustChangePassword && request.requestURI !in ALLOWED_WITH_TEMPORARY_PASSWORD ->
+                    ErrorBody("password_change_required", "Choose a new password first.")
+                account.mustAddSecondFactor && ALLOWED_WITHOUT_SECOND_FACTOR.none { request.requestURI == it || request.requestURI.startsWith("$it/") } ->
+                    ErrorBody("second_factor_required", "Add a second factor first.")
+                else -> null
+            }
+            if (problem != null) {
+                response.status = HttpStatus.FORBIDDEN.value()
+                response.contentType = MediaType.APPLICATION_JSON_VALUE
+                json.writeValue(response.outputStream, problem)
+                return
             }
         }
         chain.doFilter(request, response)
@@ -231,8 +239,7 @@ class SignIn(
 
     fun completed(account: Account, ip: String, method: String) {
         users.recordSignIn(account.id)
-        val actor = Actor(account.id, account.username, account.roles, account.mustChangePassword, ip, account.authVersion)
-        audit.record(actor, "session.sign_in", account.auditTarget(), mapOf("method" to method))
+        audit.record(account.asActor(ip), "session.sign_in", account.auditTarget(), mapOf("method" to method))
     }
 
     /** Has someone who is already signed in type their password again. */
@@ -277,6 +284,8 @@ class SignIn(
             if (seconds <= 90) "$seconds seconds" else "${(seconds + 59) / 60} minutes"
     }
 }
+
+fun Account.asActor(ip: String?) = Actor(id, username, roles, mustChangePassword, ip, authVersion)
 
 fun Account.auditTarget() = AuditTarget("user", id, username)
 

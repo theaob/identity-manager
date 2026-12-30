@@ -47,10 +47,21 @@ data class GroupDetail(
     val group: GroupSummary,
     val users: List<GroupMember>,
     val children: List<GroupRef>,
+    /** The applications that this group is assigned to. */
+    val applications: List<GroupRef>,
 )
 
 /** [direct] is false when the user is only in this group through a group inside it. */
 data class UserGroup(val id: UUID, val name: String, val direct: Boolean)
+
+/** SQL that finds every group `:userId` belongs to, directly or through nested groups. */
+const val MEMBER_OF = """
+    with recursive member_of (group_id) as (
+        select group_id from group_users where user_id = :userId
+        union
+        select c.parent_id from group_children c join member_of m on m.group_id = c.child_id
+    )
+"""
 
 @Service
 class Groups(private val db: JdbcClient, private val users: UserStore, private val audit: Audit) {
@@ -77,7 +88,8 @@ class Groups(private val db: JdbcClient, private val users: UserStore, private v
             )
         }.list()
         val children = refs("select g.id, g.name from group_children c join groups g on g.id = c.child_id where c.parent_id = :id order by lower(g.name)", id)
-        return GroupDetail(group, members, children)
+        val applications = refs("select a.id, a.name from application_groups g join applications a on a.id = g.application_id where g.group_id = :id order by lower(a.name)", id)
+        return GroupDetail(group, members, children, applications)
     }
 
     /** Every group the user belongs to, directly or through nested groups. */
@@ -86,15 +98,11 @@ class Groups(private val db: JdbcClient, private val users: UserStore, private v
         users.find(userId) ?: throw NotFound("The user")
         return db.sql(
             """
-            with recursive member_of (group_id) as (
-                select group_id from group_users where user_id = :id
-                union
-                select c.parent_id from group_children c join member_of m on m.group_id = c.child_id
-            )
-            select g.id, g.name, exists (select 1 from group_users d where d.group_id = g.id and d.user_id = :id) as direct
+            $MEMBER_OF
+            select g.id, g.name, exists (select 1 from group_users d where d.group_id = g.id and d.user_id = :userId) as direct
             from member_of m join groups g on g.id = m.group_id order by lower(g.name)
             """,
-        ).param("id", userId).query { rs, _ ->
+        ).param("userId", userId).query { rs, _ ->
             UserGroup(rs.getObject("id", UUID::class.java), rs.getString("name"), rs.getBoolean("direct"))
         }.list()
     }
