@@ -72,7 +72,9 @@ class SecondFactorTest : AppTest() {
         assertThat(enter(browser, "000000").status).isEqualTo(422)
         assertThat(enter(browser(), Totp.code(person.appSecret!!, Totp.step())).text("code")).describedAs("no password yet").isEqualTo("start_again")
 
-        val code = Totp.code(person.appSecret, Totp.step())
+        // The time may have moved on to the next code since then.
+        val step = db.sql("select last_step from authenticator_apps where user_id = :id::uuid").param("id", person.id).query(Long::class.java).single()
+        val code = Totp.code(person.appSecret, step)
         assertThat(enter(browser, code).status).describedAs("used when the app was added").isEqualTo(422)
         allowSameCodeAgain(person.username)
         assertThat(enter(browser, code).text("user.username")).isEqualTo(person.username)

@@ -3,10 +3,12 @@ package idm
 import com.nimbusds.jose.crypto.RSASSAVerifier
 import com.nimbusds.jose.jwk.JWKSet
 import com.nimbusds.jwt.SignedJWT
+import idm.apps.SignInStore
 import idm.apps.SigningKeys
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.transaction.support.TransactionTemplate
 import tools.jackson.databind.JsonNode
 import java.net.URI
 import java.net.URLDecoder
@@ -14,11 +16,18 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicInteger
 
 class ApplicationsTest : AppTest() {
     @Autowired
     lateinit var keys: SigningKeys
+
+    @Autowired
+    lateinit var store: SignInStore
+
+    @Autowired
+    lateinit var transaction: TransactionTemplate
 
     private class App(val id: String, val clientId: String, val secret: String?)
 
@@ -218,11 +227,111 @@ class ApplicationsTest : AppTest() {
     }
 
     @Test
+    fun `someone who is signed out signs in only once, even if the application asks for a new sign-in`() {
+        val person = person()
+        val app = app(everyone = true)
+        for (demand in listOf("prompt" to "login", "max_age" to "0")) {
+            val stranger = browser()
+            val asked = stranger.open(app, demand)
+            assertThat(asked.location()).startsWith("/sign-in?again=1&next=")
+            stranger.signIn(person.username, person.password)
+            assertThat(stranger.get(asked.query("next")!!).location()).startsWith("$CALLBACK?code=")
+        }
+    }
+
+    @Test
     fun `an administrator without a second factor cannot open applications`() {
         val person = person()
         val app = app(everyone = true)
+        val got = exchange(app, code(person.browser, app))
         owner.put("/api/users/${person.id}/roles", mapOf("roles" to listOf("AUDITOR")))
         assertThat(person.browser.open(app).location()).startsWith("/sign-in?next=")
+        assertThat(refresh(app, got.text("refresh_token")).status).isEqualTo(400)
+    }
+
+    @Test
+    fun `other spellings of the address follow the same rules`() {
+        val outsider = person()
+        val app = app()
+        for (path in listOf("/oauth2/%61uthorize", "/%6Fauth2/authorize")) {
+            fun ask(browser: Browser, vararg more: Pair<String, String?>) = browser.get(authorizeUrl(app, *more).replace("/oauth2/authorize", path)).location()
+            assertThat(ask(outsider.browser)).startsWith("/cannot-open?")
+            assertThat(ask(outsider.browser, "prompt" to "login")).startsWith("/sign-in?again=1")
+            assertThat(ask(browser())).startsWith("/sign-in?next=")
+        }
+        owner.post("/api/users/${outsider.id}/disable")
+        assertThat(outsider.browser.get("/%61pi/me/applications").status).isEqualTo(401)
+    }
+
+    @Test
+    fun `refreshing twice at the same moment keeps the sign-in`() {
+        val person = person()
+        val app = app(everyone = true)
+        val token = exchange(app, code(person.browser, app)).text("refresh_token")
+        repeat(10) {
+            val replies = List(3) { CompletableFuture.supplyAsync { refresh(app, token).status } }.map { it.join() }
+            assertThat(replies).containsOnly(200)
+        }
+    }
+
+    @Test
+    fun `getting access back does not bring old tokens back`() {
+        val person = person()
+        val group = group(person)
+        val app = app(groups = listOf(group))
+        val got = exchange(app, code(person.browser, app))
+        owner.delete("/api/applications/${app.id}/groups/$group")
+        assertThat(tokens(app, "token" to got.text("refresh_token"), path = "/oauth2/revoke").status).isEqualTo(200)
+        owner.put("/api/applications/${app.id}/groups/$group")
+        assertThat(refresh(app, got.text("refresh_token")).status).isEqualTo(400)
+        assertThat(code(person.browser, app)).isNotEmpty()
+    }
+
+    @Test
+    fun `odd requests are refused before they do harm`() {
+        val person = person()
+        val app = app(everyone = true)
+        for (more in listOf("&x=" + "y".repeat(9000), "&prompt=&prompt=x", "&code_challenge=&code_challenge=x")) {
+            assertThat(person.browser.get(authorizeUrl(app) + more).location()).describedAs(more.take(30)).isEqualTo("/cannot-open?reason=invalid_request")
+        }
+        val state = "+/".repeat(2000)
+        assertThat(browser().open(app, "state" to state).query("next")).contains("state=" + "%2B%2F".repeat(2000))
+        for (path in listOf("/api/session/application?clientId=%00", "/oauth2/authorize?response_type=code&client_id=%00&prompt=none")) {
+            assertThat(browser().get(path).status).describedAs(path).isEqualTo(400)
+        }
+        assertThat(owner.get("/api/applications?q=%00").status).isEqualTo(400)
+        assertThat(browser().form("/oauth2/token", "grant_type=client_credentials&client_id=%00&client_secret=x", null).status).isEqualTo(400)
+    }
+
+    @Test
+    fun `codes that nobody used are removed soon`() {
+        val person = person()
+        val app = app(everyone = true)
+        exchange(app, code(person.browser, app))
+        code(person.browser, app)
+        fun age(hours: Int) = db.sql(
+            """
+            update oauth2_authorization set authorization_code_expires_at = now() - make_interval(hours => :hours), access_token_expires_at = now() - make_interval(hours => :hours),
+                oidc_id_token_expires_at = null, refresh_token_expires_at = null where registered_client_id = :id
+            """,
+        ).param("hours", hours).param("id", app.id).update()
+        fun count() = db.sql("select count(*) from oauth2_authorization where registered_client_id = :id").param("id", app.id).query(Int::class.java).single()
+        age(2)
+        store.removeOld()
+        assertThat(count()).isEqualTo(1)
+        age(24 * 31)
+        store.removeOld()
+        assertThat(count()).isZero()
+    }
+
+    @Test
+    fun `tokens are found without reading the whole table`() {
+        val columns = listOf("state", "authorization_code_value", "access_token_value", "oidc_id_token_value", "refresh_token_value", "user_code_value", "device_code_value")
+        val plan = transaction.execute {
+            db.sql("set local enable_seqscan = off").update()
+            db.sql("explain select * from oauth2_authorization where " + columns.joinToString(" or ") { "$it = 'x'" }).query(String::class.java).list()
+        }
+        assertThat(plan.joinToString("\n")).contains("BitmapOr").doesNotContain("Seq Scan")
     }
 
     @Test
@@ -326,7 +435,7 @@ class ApplicationsTest : AppTest() {
         assertThat(tokens(app, "grant_type" to "client_credentials").status).isEqualTo(401)
         assertThat(tokens(app, "grant_type" to "client_credentials", secret = replaced).status).isEqualTo(400)
 
-        for (bad in listOf("javascript:alert(1)", "https://*.example.test/", "https://a.test/#x", "wiki.example.test", "https://u@a.test/", "com.app:/x", "https://ü.test/")) {
+        for (bad in listOf("javascript:alert(1)", "https://*.example.test/", "https://a.test/#x", "wiki.example.test", "https://u@a.test/", "com.app:/x", "https://ü.test/", "https://a.test/?x[]=1")) {
             assertThat(admin.put("/api/applications/$id", settings + ("redirectUris" to listOf(bad))).status).describedAs(bad).isEqualTo(422)
         }
         assertThat(admin.put("/api/applications/$id", settings + ("homeUrl" to "javascript:alert(1)")).status).isEqualTo(422)
@@ -334,6 +443,8 @@ class ApplicationsTest : AppTest() {
         assertThat(admin.put("/api/applications/$id", settings + ("forEveryone" to true)).status).isEqualTo(200)
         assertThat(owner.get("/api/audit?target=$id").body.toString()).contains("application.created", "application.updated", "application.secret_replaced")
         assertThat(app("BROWSER", redirect = "com.example.app:/signed-in").secret).isNull()
+        val lost = mapOf("kind" to "BROWSER", "settings" to mapOf("name" to "Phone", "redirectUris" to listOf("com.example.app:signed-in")))
+        assertThat(admin.post("/api/applications", lost).status).isEqualTo(422)
     }
 
     @Test

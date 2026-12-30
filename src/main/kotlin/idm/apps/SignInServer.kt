@@ -15,6 +15,8 @@ import org.slf4j.LoggerFactory
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.core.annotation.Order
+import org.springframework.cache.support.NoOpCache
+import org.springframework.security.authentication.AnonymousAuthenticationToken
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
 import org.springframework.security.config.annotation.web.configuration.OAuth2AuthorizationServerConfiguration
 import org.springframework.security.core.Authentication
@@ -35,6 +37,8 @@ import org.springframework.security.oauth2.server.authorization.authentication.O
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationException
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationToken
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationValidator
+import org.springframework.security.oauth2.server.authorization.authentication.OAuth2RefreshTokenAuthenticationProvider
+import org.springframework.security.oauth2.server.authorization.authentication.OAuth2TokenSingleUseRegistry
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository
 import org.springframework.security.oauth2.server.authorization.oidc.authentication.OidcLogoutAuthenticationToken
@@ -102,7 +106,7 @@ class Clients(private val applications: ApplicationStore, private val properties
         .tokenSettings(
             TokenSettings.builder()
                 .accessTokenTimeToLive(ACCESS_LIFETIME)
-                // People sign in again at least as often as in this app. The refresh token stays the same until then.
+                // Counts from the sign-in to the application. The refresh token stays the same until then.
                 .refreshTokenTimeToLive(properties.sessionMaxAge)
                 .build(),
         )
@@ -179,6 +183,14 @@ class SignInServer {
                     all.filterIsInstance<ClientSecretAuthenticationProvider>().forEach { it.setPasswordEncoder(ApplicationSecrets) }
                 }
             }
+            server.tokenEndpoint { endpoint ->
+                endpoint.authenticationProviders { all ->
+                    // A refresh token stays the same until it expires. The library would take two refreshes
+                    // at the same moment for a theft, and end the sign-in.
+                    all.filterIsInstance<OAuth2RefreshTokenAuthenticationProvider>()
+                        .forEach { it.setTokenSingleUseRegistry(OAuth2TokenSingleUseRegistry(NoOpCache("refresh tokens"))) }
+                }
+            }
             server.authorizationEndpoint { endpoint ->
                 endpoint.authorizationCodeRequestAuthenticationValidator(
                     OAuth2AuthorizationCodeRequestAuthenticationValidator().andThen(::onlyPlainRequests).andThen { onlyWithAccess(it, applications, store) },
@@ -212,7 +224,7 @@ class SignInServer {
         }
         http.authorizeHttpRequests {
             // The library tells the application that nobody is signed in. Our sign-in page must not appear.
-            it.requestMatchers({ request -> request.requestURI == AUTHORIZE && isSilent(request) }).permitAll()
+            it.requestMatchers({ request -> request.servletPath == AUTHORIZE && isSilent(request) }).permitAll()
             it.anyRequest().authenticated()
         }
         http.addFilterAfter(AppUserFilter(signedIn, sessions), SecurityContextHolderFilter::class.java)
@@ -226,7 +238,7 @@ class SignInServer {
         val bearer = BearerTokenAuthenticationEntryPoint()
         http.exceptionHandling { handling ->
             handling.authenticationEntryPoint { request, response, e ->
-                if (request.requestURI == AUTHORIZE) response.sendRedirect(signInPage(request)) else bearer.commence(request, response, e)
+                if (request.servletPath == AUTHORIZE) response.sendRedirect(signInPage(request)) else bearer.commence(request, response, e)
             }
         }
         return http.build()
@@ -260,7 +272,8 @@ class SignInServer {
     /** Runs before a code is issued. Later uses of the code and its tokens are checked by [SignInStore]. */
     private fun onlyWithAccess(context: OAuth2AuthorizationCodeRequestAuthenticationContext, applications: ApplicationStore, store: SignInStore) {
         val request = context.getAuthentication<OAuth2AuthorizationCodeRequestAuthenticationToken>()
-        val user = (request.principal as? Authentication)?.takeIf { it.details is Map<*, *> } ?: return
+        val user = request.principal as Authentication
+        if (user is AnonymousAuthenticationToken) return // Signs in first, and then comes back here.
         val applicationId = UUID.fromString(context.registeredClient.id)
         if (applications.mayOpen(AppUser.id(user), applicationId)) return
         store.recordSignIn(AppUser.id(user), applicationId, allowed = false)
@@ -316,7 +329,7 @@ class SignInServer {
 
     /** Lets registered browser applications call these addresses from their own pages. No cookies are involved. */
     private fun browserApplications(applications: ApplicationStore) = CorsConfigurationSource { request ->
-        when (request.requestURI) {
+        when (request.servletPath) {
             AUTHORIZE, SIGN_OUT -> null
             "/.well-known/openid-configuration", "/.well-known/oauth-authorization-server", "/oauth2/jwks" ->
                 CorsConfiguration().apply { allowedOrigins = listOf("*"); allowedMethods = listOf("GET") }
@@ -356,21 +369,24 @@ class SignInServer {
  * count as signed out, and so do those whom the application wants to sign in again. Our sign-in page does the rest.
  */
 private class AppUserFilter(private val signedIn: SignedIn, private val sessions: BrowserSessions) : OncePerRequestFilter() {
-    override fun shouldNotFilter(request: HttpServletRequest) = request.requestURI != AUTHORIZE && request.requestURI != SIGN_OUT
-
     override fun doFilterInternal(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
-        val account = signedIn.account(request)
+        // The decoded path, because that is what the library looks at.
+        val path = request.servletPath
+        if (path == AUTHORIZE && isMalformed(request)) return response.sendRedirect("/cannot-open?reason=invalid_request")
+        // At the other addresses, which are for programs, a session means nothing.
+        val account = if (path == AUTHORIZE || path == SIGN_OUT) signedIn.account(request) else null
+        val since = if (account != null) sessions.provedAt(request) else Instant.EPOCH
+        val again = path == AUTHORIZE && wantsNewSignIn(request, since)
+        request.setAttribute(AGAIN, again)
         val context = SecurityContextHolder.createEmptyContext()
-        if (account != null) {
-            val since = sessions.provedAt(request)
-            val again = request.requestURI == AUTHORIZE && wantsNewSignIn(request, since)
-            request.setAttribute(AGAIN, again)
-            val ready = request.requestURI == SIGN_OUT || !account.mustChangePassword && !account.mustAddSecondFactor && !again
-            if (ready) context.authentication = AppUser.of(account, since)
-        }
+        if (account != null && (path == SIGN_OUT || account.isReady && !again)) context.authentication = AppUser.of(account, since)
         SecurityContextHolder.setContext(context)
         chain.doFilter(request, response)
     }
+
+    /** OAuth forbids repeated parameters. The limit keeps people from filling the database, where the request is kept. */
+    private fun isMalformed(request: HttpServletRequest): Boolean =
+        request.parameterMap.values.any { it.size > 1 } || request.parameterMap.entries.sumOf { (name, values) -> name.length + values.sumOf { it.length } } > MAX_LENGTH
 
     private fun wantsNewSignIn(request: HttpServletRequest, since: Instant): Boolean {
         val oldest = request.getParameter("max_age")?.toLongOrNull()?.let { Instant.now().minusSeconds(it.coerceIn(0, 1_000_000_000)) }
@@ -379,5 +395,6 @@ private class AppUserFilter(private val signedIn: SignedIn, private val sessions
 
     companion object {
         const val AGAIN = "idm.signInAgain"
+        private const val MAX_LENGTH = 8000
     }
 }

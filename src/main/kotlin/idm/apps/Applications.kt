@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
+import org.springframework.web.util.UriComponentsBuilder
 import java.net.URI
 import java.sql.ResultSet
 import java.text.Normalizer
@@ -148,7 +149,12 @@ class ApplicationStore(private val db: JdbcClient) {
     /** Where the pages of BROWSER applications come from. */
     fun browserOrigins(): List<String> =
         db.sql("select distinct unnest(redirect_uris) from applications where kind = 'BROWSER'").query { rs, _ -> rs.getString(1) }.list()
-            .filter { Applications.isWebAddress(it) }.map { with(URI(it)) { "$scheme://$rawAuthority" } }.distinct()
+            .filter { Applications.isWebAddress(it) }.map(::origin).distinct()
+
+    /** As browsers write it, which is without the usual port. */
+    private fun origin(address: String): String = with(URI(address.lowercase())) {
+        "$scheme://$host" + if (port == -1 || port == (if (scheme == "https") 443 else 80)) "" else ":$port"
+    }
 
     /** Which of the application's own groups the person is in. It must not learn about any others. */
     fun groupNames(userId: UUID, id: UUID): List<String> =
@@ -337,11 +343,13 @@ class Applications(private val store: ApplicationStore, private val db: JdbcClie
         }
 
         /** Phones hand such an address to the app that claims it. The dot is what RFC 8252 asks for, and rules out "javascript:". */
-        fun isAppAddress(text: String): Boolean = parse(text)?.scheme?.contains('.') == true
+        fun isAppAddress(text: String): Boolean = parse(text)?.let { '.' in it.scheme && !it.isOpaque } == true
 
         private fun parse(text: String): URI? =
             runCatching { URI(text) }.getOrNull()?.takeIf {
-                it.scheme != null && it.rawFragment == null && text.length <= 500 && '*' !in text && text.all { c -> c.code in 33..126 }
+                it.scheme != null && it.rawFragment == null && text.length <= 500 && '*' !in text && text.all { c -> c.code in 33..126 } &&
+                    // The answer to a sign-in is added to it this way.
+                    runCatching { UriComponentsBuilder.fromUriString(text).build(true) }.isSuccess
             }
     }
 }

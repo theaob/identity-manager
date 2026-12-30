@@ -38,6 +38,9 @@ data class Account(
 
     /** Administrators need a second factor, and can do nothing else until they have one. */
     val mustAddSecondFactor get() = roles.isNotEmpty() && !hasSecondFactor
+
+    /** Nothing has to happen before the person can go on. */
+    val isReady get() = !mustChangePassword && !mustAddSecondFactor
 }
 
 data class UserInput(val username: String, val email: String, val displayName: String)

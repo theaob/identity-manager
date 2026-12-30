@@ -6,6 +6,7 @@ import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.http.converter.HttpMessageNotReadableException
+import org.springframework.security.web.firewall.RequestRejectedException
 import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
@@ -66,7 +67,7 @@ class ErrorHandler {
             .body(ErrorBody("duplicate", fields.values.firstOrNull() ?: "This already exists.", fields))
     }
 
-    @ExceptionHandler(HttpMessageNotReadableException::class, MethodArgumentTypeMismatchException::class)
+    @ExceptionHandler(HttpMessageNotReadableException::class, MethodArgumentTypeMismatchException::class, RequestRejectedException::class)
     fun unreadable(e: Exception): ResponseEntity<ErrorBody> =
         ResponseEntity.badRequest().body(ErrorBody("bad_request", "The request could not be read."))
 }

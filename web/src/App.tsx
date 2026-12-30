@@ -93,7 +93,7 @@ export function App() {
       />
     )
   }
-  const signIn = <SignInPage settings={settings} application={waiting?.name} again={waiting?.again} onDone={done} />
+  const signIn = <SignInPage settings={settings} application={waiting?.name} again={waiting?.again && state.step === 'signed-in'} onDone={done} />
   if (pathname === '/cannot-open') return <CannotOpenPage user={state.step === 'signed-in' ? state.user : undefined} onSignOut={signOut} />
   switch (state.step) {
     case 'loading':

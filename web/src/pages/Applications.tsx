@@ -297,7 +297,9 @@ export function ApplicationPage() {
   const unprotected = app.redirectUris.some((uri) => /^http:\/\/(?!(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/i.test(uri))
   const addresses = (uris: string[]): ReactNode => (uris.length === 0 ? '–' : uris.map((uri) => <div key={uri}>{uri}</div>))
   const setForEveryone = async (forEveryone: boolean) => {
-    await api('PUT', `/applications/${id}`, { ...settingsOf(app), forEveryone })
+    // Starts from the newest settings, so that it does not undo what somebody else changed.
+    const now = await api<Application>('GET', `/applications/${id}`)
+    await api('PUT', `/applications/${id}`, { ...settingsOf(now), forEveryone })
     await reload()
   }
   const changeGroup = async (method: 'PUT' | 'DELETE', groupId: string) => {

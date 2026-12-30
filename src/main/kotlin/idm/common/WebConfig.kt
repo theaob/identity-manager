@@ -14,6 +14,7 @@ import org.springframework.security.core.userdetails.UserDetailsService
 import org.springframework.security.core.userdetails.UsernameNotFoundException
 import org.springframework.security.web.SecurityFilterChain
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter
+import org.springframework.security.web.firewall.StrictHttpFirewall
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer
@@ -68,6 +69,10 @@ class SecurityConfig {
         }
         return http.build()
     }
+
+    /** PostgreSQL cannot store the character 0, so a request with it could only fail. */
+    @Bean
+    fun firewall() = StrictHttpFirewall().apply { setAllowedParameterValues { '\u0000' !in it } }
 
     /** Sign-in is handled by SignIn. This only stops Spring Boot from creating a default user. */
     @Bean

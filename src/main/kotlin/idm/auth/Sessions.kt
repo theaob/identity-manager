@@ -160,7 +160,7 @@ class SignedIn(private val users: UserStore, private val sessions: BrowserSessio
  */
 class ActorFilter(private val signedIn: SignedIn, private val json: JsonMapper) : OncePerRequestFilter() {
 
-    override fun shouldNotFilter(request: HttpServletRequest) = !request.requestURI.startsWith("/api/")
+    override fun shouldNotFilter(request: HttpServletRequest) = !request.servletPath.startsWith("/api/")
 
     override fun doFilterInternal(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
         val account = signedIn.account(request)
@@ -169,9 +169,9 @@ class ActorFilter(private val signedIn: SignedIn, private val json: JsonMapper) 
             context.authentication = UsernamePasswordAuthenticationToken.authenticated(account.asActor(request.remoteAddr), null, emptyList())
             SecurityContextHolder.setContext(context)
             val problem = when {
-                account.mustChangePassword && request.requestURI !in ALLOWED_WITH_TEMPORARY_PASSWORD ->
+                account.mustChangePassword && request.servletPath !in ALLOWED_WITH_TEMPORARY_PASSWORD ->
                     ErrorBody("password_change_required", "Choose a new password first.")
-                account.mustAddSecondFactor && ALLOWED_WITHOUT_SECOND_FACTOR.none { request.requestURI == it || request.requestURI.startsWith("$it/") } ->
+                account.mustAddSecondFactor && ALLOWED_WITHOUT_SECOND_FACTOR.none { request.servletPath == it || request.servletPath.startsWith("$it/") } ->
                     ErrorBody("second_factor_required", "Add a second factor first.")
                 else -> null
             }
@@ -270,7 +270,7 @@ class SignIn(
             passwords.set(users.lockOwn(actor), request.newPassword, temporary = false)
             audit.record(actor, "user.password_changed", account.auditTarget())
             users.find(account.id)!!
-        }!!
+        }
     }
 
     companion object {

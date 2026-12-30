@@ -90,7 +90,13 @@ class SignInStore(
         if (tokenType?.value == OidcParameterNames.ID_TOKEN) return findByIdToken(token)
         val hashed = hash(token)
         // The library goes on to use the token it asked for, so it gets that one back in its original form.
-        return library.findByToken(hashed, tokenType)?.takeIf(::stillAllowed)?.mapTokens { if (it == hashed) token else it }
+        val authorization = library.findByToken(hashed, tokenType) ?: return null
+        if (!stillAllowed(authorization)) {
+            // For good. Getting the access back later must not bring old tokens back.
+            library.remove(authorization)
+            return null
+        }
+        return authorization.mapTokens { if (it == hashed) token else it }
     }
 
     fun recordSignIn(userId: UUID, applicationId: UUID, allowed: Boolean) {
@@ -115,7 +121,7 @@ class SignInStore(
         // A service has no person behind it.
         val user = authorization.user() ?: return true
         val account = users.find(AppUser.id(user)) ?: return false
-        return account.status == AccountStatus.ACTIVE && account.authVersion == AppUser.authVersion(user) &&
+        return account.status == AccountStatus.ACTIVE && account.isReady && account.authVersion == AppUser.authVersion(user) &&
             applications.mayOpen(account.id, UUID.fromString(authorization.registeredClientId))
     }
 
@@ -133,13 +139,14 @@ class SignInStore(
         return copy.build()
     }
 
-    /** Entries stay for a while after their tokens expire, because a sign-out request may still refer to them. */
+    /** Codes that nobody used can go soon. Other entries stay for a while after their tokens expire, because a sign-out request may still refer to them. */
     @Scheduled(fixedDelay = 3_600_000, initialDelay = 120_000)
     fun removeOld() {
         db.sql(
             """
             delete from oauth2_authorization
-            where greatest(authorization_code_expires_at, access_token_expires_at, oidc_id_token_expires_at, refresh_token_expires_at) < now() - interval '30 days'
+            where greatest(authorization_code_expires_at, access_token_expires_at, oidc_id_token_expires_at, refresh_token_expires_at)
+                < now() - case when access_token_value is null then interval '1 hour' else interval '30 days' end
             """,
         ).update()
     }

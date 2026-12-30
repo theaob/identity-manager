@@ -74,6 +74,11 @@ create table oauth2_authorization (
     device_code_metadata          text
 );
 create index oauth2_authorization_client on oauth2_authorization (registered_client_id);
-create index oauth2_authorization_code on oauth2_authorization (authorization_code_value);
-create index oauth2_authorization_access on oauth2_authorization (access_token_value);
-create index oauth2_authorization_refresh on oauth2_authorization (refresh_token_value);
+-- One for each column that the library may search at once. If one is missing, the others are of no use.
+create index oauth2_authorization_state on oauth2_authorization (state) where state is not null;
+create index oauth2_authorization_code on oauth2_authorization (authorization_code_value) where authorization_code_value is not null;
+create index oauth2_authorization_access on oauth2_authorization (access_token_value) where access_token_value is not null;
+create index oauth2_authorization_id on oauth2_authorization (oidc_id_token_value) where oidc_id_token_value is not null;
+create index oauth2_authorization_refresh on oauth2_authorization (refresh_token_value) where refresh_token_value is not null;
+create index oauth2_authorization_user on oauth2_authorization (user_code_value) where user_code_value is not null;
+create index oauth2_authorization_device on oauth2_authorization (device_code_value) where device_code_value is not null;
