@@ -1,0 +1,2 @@
+# Docker builds the app on Linux, so this script must keep its line endings on Windows too.
+gradlew text eol=lf

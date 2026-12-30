@@ -6,7 +6,7 @@ services:
     environment:
       POSTGRES_DB: idm
       POSTGRES_USER: idm
-      POSTGRES_PASSWORD: ${IDM_DB_PASSWORD:?Copy .env.example to .env and set IDM_DB_PASSWORD}
+      POSTGRES_PASSWORD: ${IDM_DB_PASSWORD:?Set IDM_DB_PASSWORD in the file .env. See README.md}
     volumes:
       - db:/var/lib/postgresql
     healthcheck:
@@ -16,8 +16,9 @@ services:
       retries: 12
 
   app:
+    # Downloaded from GitHub. `docker compose up --build` builds it from the source code instead.
+    image: ghcr.io/theaob/identity-manager:${IDM_VERSION:-latest}
     build: .
-    image: identity-manager:0.1.0
     restart: unless-stopped
     depends_on:
       db:

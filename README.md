@@ -6,22 +6,26 @@ A standalone identity manager for an internal network. It has its own directory 
 
 ## Install
 
-You need Docker with Compose 2.24.4 or later.
+You need Docker with Compose 2.24.4 or later. On Windows, run the commands below in WSL or Git Bash.
 
-1. Create the settings file and put a random database password in it:
+1. Make a folder for it and download the Compose file:
 
    ```bash
-   cp .env.example .env
+   mkdir identity-manager && cd identity-manager
    ```
 
    ```bash
-   sed -i "s/^IDM_DB_PASSWORD=.*/IDM_DB_PASSWORD=$(openssl rand -hex 24)/" .env
+   curl -fO https://raw.githubusercontent.com/theaob/identity-manager/main/compose.yaml
    ```
 
-2. Build and start:
+2. Create the settings file with a random database password, and start.
 
    ```bash
-   docker compose up -d --build
+   echo "IDM_DB_PASSWORD=$(openssl rand -hex 24)" > .env
+   ```
+
+   ```bash
+   docker compose up -d
    ```
 
 3. Read the setup code from the log. A new code is printed at each start until setup is finished.
@@ -34,12 +38,31 @@ You need Docker with Compose 2.24.4 or later.
 
 **Create a second owner soon.** There is no recovery command yet, so if the only owner forgets their password, nobody can reset it.
 
+The other settings are described in [.env.example](.env.example). To build the image yourself instead of downloading it, clone this repository and start with `docker compose up -d --build`.
+
+## Update
+
+Make a backup first (see below). Then:
+
+```bash
+docker compose pull
+```
+
+```bash
+docker compose up -d
+```
+
 ## Open it to the network
 
 Until HTTPS is set up, the app only answers on the machine it runs on, because passwords must not cross the network unencrypted.
 
-1. Get a certificate for the server's name from your internal certificate authority.
-2. Save it as `certs/tls.crt` (followed by any intermediate certificates) and its private key as `certs/tls.key` (PEM, without a passphrase).
+1. Get a certificate for the server's name from your internal certificate authority, and download the second Compose file:
+
+   ```bash
+   curl -fO https://raw.githubusercontent.com/theaob/identity-manager/main/compose.https.yaml
+   ```
+
+2. Save the certificate as `certs/tls.crt` (followed by any intermediate certificates) and its private key as `certs/tls.key` (PEM, without a passphrase).
 3. Let the app's user (id 10001) read the key, and nobody else:
 
    ```bash
@@ -52,7 +75,7 @@ Until HTTPS is set up, the app only answers on the machine it runs on, because p
    docker compose -f compose.yaml -f compose.https.yaml up -d
    ```
 
-The app now answers on port 443. Restart it after renewing the certificate.
+The app now answers on port 443. Use both files in every later command too, and restart the app after renewing the certificate.
 
 **Behind a reverse proxy instead?** Keep the default setup, let the proxy handle HTTPS, and set `IDM_FORWARD_HEADERS=native` in `.env`. Only do this if the proxy overwrites the `X-Forwarded-*` headers. Otherwise anyone can fake their address and get around the sign-in limits.
 
@@ -118,3 +141,7 @@ cd e2e && npm ci && npx playwright install chromium && IDM_SETUP_CODE=the-code n
 ```
 
 `src/main/kotlin/idm` has one folder per topic: `auth` (passwords, sessions, sign-in limits), `directory` (users and groups), `audit`, `setup` and `common`. Database changes go in a new file in `src/main/resources/db/migration`; never edit one that has been released.
+
+### Release a version
+
+Set the version in `build.gradle.kts`, and push a tag with the same number, such as `v0.2.0`. GitHub runs all tests and then publishes `ghcr.io/theaob/identity-manager` for Intel and ARM computers, both under that version and as `latest`.
