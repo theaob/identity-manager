@@ -36,6 +36,13 @@ const ACTIONS: Record<string, string> = {
   'user.recovery_started': 'Started recovery on the server',
   'user.password_changed': 'Changed own password',
   'user.roles_changed': 'Changed roles',
+  'application.sign_in': 'Opened an application',
+  'application.created': 'Created application',
+  'application.updated': 'Edited application',
+  'application.deleted': 'Deleted application',
+  'application.secret_replaced': 'Made a new secret',
+  'application.group_added': 'Gave a group access',
+  'application.group_removed': 'Took access from a group',
   'group.created': 'Created group',
   'group.updated': 'Edited group',
   'group.deleted': 'Deleted group',
@@ -45,6 +52,7 @@ const ACTIONS: Record<string, string> = {
   'group.group_removed': 'Removed group from group',
 }
 const FAILURES: Record<string, string> = {
+  no_access: 'No access',
   unknown_account: 'No such account',
   wrong_password: 'Wrong password',
   wrong_code: 'Wrong code',
@@ -55,7 +63,7 @@ const FAILURES: Record<string, string> = {
 }
 const METHODS: Record<string, string> = { password: 'Password', app: 'Password and authenticator app', recovery_code: 'Password and recovery code', passkey: 'Passkey', link: 'One-time link' }
 const PURPOSES: Record<string, string> = { INVITATION: 'Invitation', RESET: 'Password link', RECOVERY: 'Recovery on the server' }
-const FIELDS: Record<string, string> = { username: 'Username', email: 'Email', displayName: 'Name', name: 'Name', description: 'Description' }
+const FIELDS: Record<string, string> = { username: 'Username', email: 'Email', displayName: 'Name', name: 'Name', description: 'Description', homeUrl: 'Address', redirectUris: 'Sign-in addresses', signOutUris: 'Sign-out addresses', forEveryone: 'Open to everyone', requirePkce: 'PKCE required' }
 
 function describe({ action, details }: AuditEvent): string {
   if (typeof details.reason === 'string') return FAILURES[details.reason] ?? details.reason
@@ -79,6 +87,7 @@ const FILTERS = [
   ['session.', 'Sign-ins and sign-outs'],
   ['user.', 'User changes'],
   ['group.', 'Group changes'],
+  ['application.', 'Applications'],
 ]
 
 export function AuditLogPage() {
@@ -143,7 +152,7 @@ export function AuditList({ query, compact = false }: { query: string; compact?:
                     (ACTIONS[event.action] ?? event.action)
                   ) : (
                     <Box component="span" sx={{ color: 'error.main' }}>
-                      Sign-in failed
+                      {event.action === 'application.sign_in' ? 'Was refused an application' : 'Sign-in failed'}
                     </Box>
                   )}
                   {/* Narrow windows have no columns for the details and the time. */}
@@ -154,7 +163,7 @@ export function AuditList({ query, compact = false }: { query: string; compact?:
                 </TableCell>
                 {!compact && (
                   <TableCell>
-                    {event.targetId && event.action !== 'group.deleted' ? (
+                    {event.targetId && !['group.deleted', 'application.deleted'].includes(event.action) ? (
                       <PageLink to={`/${event.targetType}s/${event.targetId}`}>{event.targetName}</PageLink>
                     ) : (
                       event.targetName

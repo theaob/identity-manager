@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { spawn } from 'node:child_process'
 import { createHmac } from 'node:crypto'
 
 // Runs against a new installation, because it starts with the setup page:
@@ -324,10 +325,121 @@ test('an administrator installs the app and manages people in the browser', asyn
   await shot(mert, 'link')
   await mert.getByRole('button', { name: 'Use a passkey instead' }).click()
   await mert.getByRole('button', { name: 'I have saved them' }).click()
+  await expect(mert.getByText('There are no applications for you yet.')).toBeVisible()
+  await mert.getByRole('button', { name: 'Mert Demir' }).click()
+  await mert.getByRole('menuitem', { name: 'My account' }).click()
   await expect(mert.getByText('You sign in with a passkey only.')).toBeVisible()
   await shot(mert, 'account-no-password')
+
+  await test.step('people sign in to other applications', () => useSampleApp(page, mert))
   await menu.click()
   await page.getByRole('menuitem', { name: 'Sign out' }).click()
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
   expect(problems).toEqual([])
 })
+
+/** `admin` registers the sample application, and `mert` signs in to it. */
+async function useSampleApp(admin: Page, mert: Page) {
+  const home = 'http://localhost:3000/'
+  await admin.getByRole('link', { name: 'Applications', exact: true }).click()
+  await admin.getByRole('button', { name: 'New application' }).click()
+  await admin.getByLabel('Name', { exact: true }).fill('Sample')
+  await admin.getByLabel('Sign-in addresses').fill('localhost:3000/callback')
+  await admin.getByRole('button', { name: 'Create application' }).click()
+  await expect(admin.getByText('is not a full address')).toBeVisible()
+  await shot(admin, 'application-new')
+  await admin.getByLabel('Sign-in addresses').fill(`${home}callback`)
+  await admin.getByLabel('Address to open (optional)').fill(home)
+  await admin.getByRole('button', { name: 'Create application' }).click()
+  const clientId = await admin.getByRole('region', { name: 'Client ID' }).locator('code').innerText()
+  const secret = await admin.getByRole('region', { name: 'Client secret' }).locator('code').innerText()
+  await shot(admin, 'application-secret')
+  await admin.getByRole('button', { name: 'Done' }).click()
+  await expect(admin.getByText('Nobody can open it until you add a group.')).toBeVisible()
+  await admin.getByRole('button', { name: 'Edit' }).click()
+  await admin.getByLabel('Sign-out addresses (optional)').fill(home)
+  await shot(admin, 'application-edit')
+  await admin.getByRole('button', { name: 'Save' }).click()
+  await expect(admin.getByText('Application saved.')).toBeVisible()
+
+  const env = { ...process.env, ISSUER: new URL(admin.url()).origin, CLIENT_ID: clientId, CLIENT_SECRET: secret }
+  const app = spawn(process.execPath, ['sample-app.mjs'], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+  try {
+    await new Promise((resolve, reject) => {
+      app.stdout.once('data', resolve)
+      app.once('exit', () => reject(new Error('The sample application did not start')))
+    })
+
+    // Not without access
+    await mert.goto(home)
+    await mert.getByRole('link', { name: 'Sign in' }).click()
+    await expect(mert.getByRole('heading', { name: 'You cannot open Sample' })).toBeVisible()
+    await shot(mert, 'application-no-access')
+    await admin.getByLabel('Add a group').fill('mobile')
+    await admin.getByRole('option', { name: 'Mobile team' }).click()
+    await admin.getByRole('link', { name: 'Mobile team' }).click()
+    await admin.getByLabel('Add a user').fill('mert')
+    await admin.getByRole('option', { name: 'Mert Demir (mert)' }).click()
+    await expect(admin.getByRole('link', { name: 'Mert Demir' })).toBeVisible()
+    await shot(admin, 'group-with-application')
+
+    // From the list of applications, without signing in again
+    await mert.getByRole('link', { name: 'My applications' }).click()
+    await shot(mert, 'my-applications')
+    const opened = mert.waitForEvent('popup')
+    await mert.getByRole('link', { name: /^Sample/ }).click()
+    const sample = await opened
+    await sample.getByRole('link', { name: 'Sign in' }).click()
+    await expect(sample.getByText('Hello, Mert Demir (mert@example.test).')).toBeVisible()
+    await expect(sample.getByText('Your groups: Mobile team.')).toBeVisible()
+    await sample.getByRole('link', { name: 'Refresh' }).click()
+    await expect(sample.getByText('Refreshed 1 times.')).toBeVisible()
+    await sample.close()
+
+    // Signing out there also ends the session here, and signing in leads back to the application
+    await mert.goto(home)
+    await mert.getByRole('link', { name: 'Sign out' }).click()
+    await expect(mert.getByText('You are not signed in.')).toBeVisible()
+    await mert.getByRole('link', { name: 'Sign in' }).click()
+    await expect(mert.getByText('Continue to Sample.')).toBeVisible()
+    await shot(mert, 'application-sign-in')
+    await mert.getByRole('button', { name: 'Sign in with a passkey' }).click()
+    await expect(mert.getByText('Hello, Mert Demir')).toBeVisible()
+
+    // The application can ask for a new sign-in
+    await mert.goto(`${home}sign-in?prompt=login`)
+    await expect(mert.getByRole('heading', { name: 'Sign in again' })).toBeVisible()
+    await mert.getByRole('button', { name: 'Sign in with a passkey' }).click()
+    await expect(mert.getByText('Hello, Mert Demir')).toBeVisible()
+
+    // Without access, the next refresh fails
+    await admin.getByRole('link', { name: 'Sample' }).click()
+    await expect(admin.getByRole('heading', { name: 'Sample', level: 1 })).toBeVisible()
+    await shot(admin, 'application')
+    await admin.getByRole('button', { name: 'Remove Mobile team' }).click()
+    await expect(admin.getByText('Nobody can open it until you add a group.')).toBeVisible()
+    await mert.getByRole('link', { name: 'Refresh' }).click()
+    await expect(mert.getByText('This did not work: invalid_grant')).toBeVisible()
+  } finally {
+    app.kill()
+  }
+
+  // Requests that do not fit, and the page that asks before signing out
+  await mert.goto(`/oauth2/authorize?client_id=${clientId}&response_type=code&redirect_uri=https://elsewhere.example.test/`)
+  await expect(mert.getByText('its sign-in address is not in its settings here')).toBeVisible()
+  await shot(mert, 'application-problem')
+  await mert.goto('/connect/logout')
+  await expect(mert.getByRole('heading', { name: 'Sign out?' })).toBeVisible()
+  await shot(mert, 'sign-out')
+  await mert.getByRole('button', { name: 'Sign out' }).click()
+  await expect(mert.getByRole('heading', { name: 'You are signed out' })).toBeVisible()
+
+  await admin.getByRole('link', { name: 'Applications', exact: true }).click()
+  await expect(admin.getByRole('cell', { name: 'Nobody yet' })).toBeVisible()
+  await shot(admin, 'applications')
+  await admin.getByRole('link', { name: 'Audit log' }).click()
+  await admin.getByLabel('Show').click()
+  await admin.getByRole('option', { name: 'Applications' }).click()
+  await expect(admin.getByRole('cell', { name: 'Was refused an application' })).toBeVisible()
+  await shot(admin, 'audit-applications')
+}

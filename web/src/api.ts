@@ -1,5 +1,5 @@
 export type Role = 'OWNER' | 'USER_ADMIN' | 'APP_ADMIN' | 'AUDITOR'
-export type Permission = 'READ_DIRECTORY' | 'MANAGE_USERS' | 'MANAGE_ROLES' | 'READ_AUDIT'
+export type Permission = 'READ_DIRECTORY' | 'MANAGE_USERS' | 'MANAGE_ROLES' | 'MANAGE_APPLICATIONS' | 'READ_AUDIT'
 export type Status = 'ACTIVE' | 'DISABLED'
 
 export interface CurrentUser {
@@ -63,6 +63,30 @@ export interface GroupDetail {
   group: GroupSummary
   users: { id: string; username: string; displayName: string; status: Status }[]
   children: GroupRef[]
+  applications: GroupRef[]
+}
+/** WEB runs on a server and keeps a secret. BROWSER runs on the person's device. SERVICE signs in as itself. */
+export type ApplicationKind = 'WEB' | 'BROWSER' | 'SERVICE'
+export interface ApplicationSettings {
+  name: string
+  homeUrl: string
+  redirectUris: string[]
+  signOutUris: string[]
+  forEveryone: boolean
+  requirePkce: boolean
+}
+export interface Application extends ApplicationSettings {
+  id: string
+  kind: ApplicationKind
+  clientId: string
+  secretCreatedAt: string | null
+  createdAt: string
+  groups: GroupRef[]
+}
+export interface ApplicationWithSecret {
+  application: Application
+  /** Shown this one time. */
+  secret: string | null
 }
 export interface UserGroup extends GroupRef {
   direct: boolean
@@ -74,7 +98,7 @@ export interface AuditEvent {
   succeeded: boolean
   actorId: string | null
   actorName: string | null
-  targetType: 'user' | 'group' | null
+  targetType: 'user' | 'group' | 'application' | null
   targetId: string | null
   targetName: string | null
   ip: string | null
@@ -108,6 +132,7 @@ export interface MySession {
 export interface Settings {
   mail: boolean
   passkeyOrigin: string | null
+  origin: string
 }
 
 export class ApiError extends Error {

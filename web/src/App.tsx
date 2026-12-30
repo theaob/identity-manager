@@ -1,5 +1,6 @@
 import AccountCircleIcon from '@mui/icons-material/AccountCircle'
 import GroupsIcon from '@mui/icons-material/Groups'
+import AppsIcon from '@mui/icons-material/Apps'
 import HistoryIcon from '@mui/icons-material/History'
 import LogoutIcon from '@mui/icons-material/Logout'
 import MenuIcon from '@mui/icons-material/Menu'
@@ -24,12 +25,13 @@ import { Link as RouterLink, Navigate, Route, Routes, useLocation, useNavigate }
 import { api, ApiError, setSessionListener, type CurrentUser, type Permission, type SessionView, type Settings } from './api'
 import { Brand } from './Brand'
 import { AccountPage } from './pages/Account'
+import { ApplicationPage, ApplicationsPage, CannotOpenPage, MyApplicationsPage, SignOutPage } from './pages/Applications'
 import { AuditLogPage } from './pages/Audit'
 import { EntryLayout, LinkPage, NewPasswordPage, SecondStepPage, SetupPage, SignInPage } from './pages/Entry'
 import { GroupPage, GroupsPage } from './pages/Groups'
 import { SecondFactorPage } from './pages/Security'
 import { UserPage, UsersPage } from './pages/Users'
-import { Loading } from './ui'
+import { Loading, useLoad } from './ui'
 
 interface Session {
   user: CurrentUser
@@ -44,9 +46,11 @@ type State = { step: 'loading' | 'setup' | 'signed-out' } | { step: 'second-fact
 
 export function App() {
   const [state, setState] = useState<State>({ step: 'loading' })
-  const [settings, setSettings] = useState<Settings>({ mail: false, passkeyOrigin: null })
-  const { pathname } = useLocation()
+  const [settings, setSettings] = useState<Settings>({ mail: false, passkeyOrigin: null, origin: '' })
+  const { pathname, search } = useLocation()
   const navigate = useNavigate()
+  const waiting = useWaitingApplication(pathname, search)
+  const [justSignedIn, setJustSignedIn] = useState(false)
 
   const enter = useCallback(({ user, secondFactor }: SessionView) => {
     setState(user ? { step: 'signed-in', user } : secondFactor ? { step: 'second-factor', choice: secondFactor } : { step: 'signed-out' })
@@ -63,6 +67,11 @@ export function App() {
     }
   }, [enter])
 
+  const done = (view: SessionView) => {
+    setJustSignedIn(true)
+    enter(view)
+  }
+
   const signOut = useCallback(() => void api('DELETE', '/session').then(refresh, refresh), [refresh])
 
   useEffect(() => {
@@ -77,13 +86,15 @@ export function App() {
       <LinkPage
         settings={settings}
         onDone={(view) => {
-          enter(view)
+          done(view)
           leave()
         }}
         onLeave={leave}
       />
     )
   }
+  const signIn = <SignInPage settings={settings} application={waiting?.name} again={waiting?.again} onDone={done} />
+  if (pathname === '/cannot-open') return <CannotOpenPage user={state.step === 'signed-in' ? state.user : undefined} onSignOut={signOut} />
   switch (state.step) {
     case 'loading':
       return <Loading />
@@ -97,14 +108,16 @@ export function App() {
         </EntryLayout>
       )
     case 'setup':
-      return <SetupPage onDone={enter} />
+      return <SetupPage onDone={done} />
     case 'signed-out':
-      return <SignInPage settings={settings} onDone={enter} />
+      return pathname === '/sign-out' ? <SignOutPage /> : signIn
     case 'second-factor':
-      return <SecondStepPage choice={state.choice} settings={settings} onDone={enter} onCancel={signOut} />
+      return <SecondStepPage choice={state.choice} settings={settings} onDone={done} onCancel={signOut} />
     case 'signed-in':
-      if (state.user.mustChangePassword) return <NewPasswordPage user={state.user} onDone={enter} onSignOut={signOut} />
-      if (state.user.mustAddSecondFactor) return <SecondFactorPage settings={settings} onDone={enter} onSignOut={signOut} />
+      if (state.user.mustChangePassword) return <NewPasswordPage user={state.user} onDone={done} onSignOut={signOut} />
+      if (state.user.mustAddSecondFactor) return <SecondFactorPage settings={settings} onDone={done} onSignOut={signOut} />
+      if (pathname === '/sign-out') return <SignOutPage user={state.user} onSignOut={signOut} />
+      if (waiting) return waiting.again && !justSignedIn ? signIn : <Continue to={waiting.next} />
       return (
         <SessionContext value={{ user: state.user, can: (p) => state.user.permissions.includes(p), settings, refresh }}>
           <Console />
@@ -113,15 +126,32 @@ export function App() {
   }
 }
 
+/** Another application sent the person here to sign in. `next` leads back to it. */
+function useWaitingApplication(pathname: string, search: string) {
+  const query = new URLSearchParams(search)
+  const next = query.get('next') ?? ''
+  // Nothing else may use this page to send people somewhere.
+  const valid = pathname === '/sign-in' && next.startsWith('/oauth2/authorize?')
+  const clientId = valid ? new URLSearchParams(next.slice(next.indexOf('?'))).get('client_id') : null
+  const { data } = useLoad(async () => (clientId ? api<{ name: string | null }>('GET', `/session/application?${new URLSearchParams({ clientId })}`) : null), [clientId])
+  return valid ? { next, again: query.has('again'), name: data?.name ?? undefined } : undefined
+}
+
+/** The server decides where the way goes on from here, so this leaves the web interface. */
+function Continue({ to }: { to: string }) {
+  useEffect(() => window.location.replace(to), [to])
+  return <Loading />
+}
+
 const DRAWER_WIDTH = 232
 
 function Console() {
   const { can } = useSession()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const pages: [string, string, ReactNode][] = []
-  if (can('READ_DIRECTORY')) pages.push(['/users', 'Users', <PersonIcon />], ['/groups', 'Groups', <GroupsIcon />])
+  if (can('READ_DIRECTORY')) pages.push(['/users', 'Users', <PersonIcon />], ['/groups', 'Groups', <GroupsIcon />], ['/applications', 'Applications', <AppsIcon />])
   if (can('READ_AUDIT')) pages.push(['/audit', 'Audit log', <HistoryIcon />])
-  // People without a role only have their own account, which is in the menu at the top.
+  // People without a role only have their own pages, which are in the menu at the top.
   const hasPages = pages.length > 0
   const navigation = <Navigation pages={pages} onChoose={() => setDrawerOpen(false)} />
   const paper = { sx: { width: DRAWER_WIDTH, boxSizing: 'border-box' } }
@@ -209,6 +239,12 @@ function AccountMenu() {
         </Box>
       </Button>
       <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
+        <MenuItem component={RouterLink} to="/my-applications" onClick={() => setAnchor(null)}>
+          <ListItemIcon>
+            <AppsIcon fontSize="small" />
+          </ListItemIcon>
+          My applications
+        </MenuItem>
         <MenuItem component={RouterLink} to="/account" onClick={() => setAnchor(null)}>
           <ListItemIcon>
             <PersonIcon fontSize="small" />
@@ -237,11 +273,14 @@ function Pages() {
           <Route path="/users/:id" element={<UserPage />} />
           <Route path="/groups" element={<GroupsPage />} />
           <Route path="/groups/:id" element={<GroupPage />} />
+          <Route path="/applications" element={<ApplicationsPage />} />
+          <Route path="/applications/:id" element={<ApplicationPage />} />
         </>
       )}
       {can('READ_AUDIT') && <Route path="/audit" element={<AuditLogPage />} />}
+      <Route path="/my-applications" element={<MyApplicationsPage />} />
       <Route path="/account" element={<AccountPage />} />
-      <Route path="*" element={<Navigate to={can('READ_DIRECTORY') ? '/users' : '/account'} replace />} />
+      <Route path="*" element={<Navigate to={can('READ_DIRECTORY') ? '/users' : '/my-applications'} replace />} />
     </Routes>
   )
 }

@@ -59,7 +59,7 @@ export function GroupsPage() {
       {!data ? (
         !error && <Loading />
       ) : data.groups.length === 0 ? (
-        <Muted>{data.searched ? 'No groups match.' : 'No groups yet. Groups will decide which applications people can open.'}</Muted>
+        <Muted>{data.searched ? 'No groups match.' : 'No groups yet. Groups decide which applications people can open.'}</Muted>
       ) : (
         <TableContainer component={Paper} variant="outlined">
           <Table aria-label="Groups">
@@ -222,13 +222,13 @@ function NewGroupDialog(props: { inside: GroupRef[]; onCreated: (group: GroupSum
       onClose={props.onClose}
       save={async (form) => props.onCreated(await api<GroupSummary>('POST', '/groups', { ...form, parentIds: parents.map((p) => p.id) }))}
     >
-      <ParentsField value={parents} onChange={setParents} />
+      <GroupsField label="Inside (optional)" hint="Its users also count as members of these groups. Leave this empty for a top-level group." value={parents} onChange={setParents} />
     </GroupDialog>
   )
 }
 
-/** Chooses the groups that a new group goes inside. */
-function ParentsField({ value, onChange }: { value: GroupRef[]; onChange: (value: GroupRef[]) => void }) {
+/** Chooses several groups. */
+export function GroupsField({ label, hint, value, onChange }: { label: string; hint: string; value: GroupRef[]; onChange: (value: GroupRef[]) => void }) {
   const { data, error } = useLoad(() => api<GroupSummary[]>('GET', '/groups'), [])
   return (
     <>
@@ -244,7 +244,7 @@ function ParentsField({ value, onChange }: { value: GroupRef[]; onChange: (value
         loading={!data && !error}
         noOptionsText="No other groups match."
         size="small"
-        renderInput={(params) => <TextField {...params} label="Inside (optional)" helperText="Its users also count as members of these groups. Leave this empty for a top-level group." />}
+        renderInput={(params) => <TextField {...params} label={label} helperText={hint} />}
       />
       <ErrorNotice error={error} />
     </>
@@ -267,7 +267,7 @@ export function GroupPage() {
   )
   if (!data) return <>{back}{error ? <ErrorNotice error={error} /> : <Loading />}</>
 
-  const { group, users, children } = data
+  const { group, users, children, applications } = data
   const editable = can('MANAGE_USERS')
   const change = async (method: 'PUT' | 'DELETE', path: string) => {
     await api(method, `/groups/${id}/${path}`)
@@ -352,6 +352,16 @@ export function GroupPage() {
             ))}
           </List>
         </Section>
+        <Section title="Applications">
+          <Muted>{applications.length > 0 ? `Members of ${group.name} can open these, and they see who is in it.` : 'This group is not assigned to any application.'}</Muted>
+          <List dense disablePadding>
+            {applications.map((app) => (
+              <ListItem key={app.id} divider disableGutters>
+                <ListItemText primary={<PageLink to={`/applications/${app.id}`}>{app.name}</PageLink>} />
+              </ListItem>
+            ))}
+          </List>
+        </Section>
       </Columns>
       {dialog === 'edit' && (
         <GroupDialog
@@ -365,7 +375,9 @@ export function GroupPage() {
             setDialog(null)
             showMessage('Group saved.')
           }}
-        />
+        >
+          {applications.length > 0 && <Muted>{applications.map((a) => a.name).join(', ')} may know this group by its name. Check the rights there after renaming it.</Muted>}
+        </GroupDialog>
       )}
       {dialog === 'new' && (
         <NewGroupDialog
@@ -390,7 +402,7 @@ export function GroupPage() {
             navigate('/groups')
           }}
         >
-          The users and groups inside it are kept, but lose this membership. This cannot be undone.
+          The users and groups inside it are kept, but lose this membership{applications.length > 0 && ` and with it their access to ${applications.map((a) => a.name).join(', ')}`}. This cannot be undone.
         </ConfirmDialog>
       )}
     </>
@@ -398,7 +410,7 @@ export function GroupPage() {
 }
 
 /** A search box that adds the chosen result. */
-function Picker(props: { label: string; search: (q: string) => Promise<GroupRef[]>; exclude: string[]; onPick: (id: string) => Promise<unknown> }) {
+export function Picker(props: { label: string; search: (q: string) => Promise<GroupRef[]>; exclude: string[]; onPick: (id: string) => Promise<unknown> }) {
   const [text, setText] = useState('')
   const q = useDeferredValue(text.trim())
   const { data, error } = useLoad(async () => ({ q, items: q ? await props.search(q) : [] }), [q])

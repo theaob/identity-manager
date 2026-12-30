@@ -32,7 +32,8 @@ export function EntryLayout({ title, children }: { title: string; children: Reac
   )
 }
 
-export function SignInPage({ settings, onDone }: { settings: Settings; onDone: Done }) {
+/** `application` is where people go afterwards, if another application sent them here. */
+export function SignInPage({ settings, application, again = false, onDone }: { settings: Settings; application?: string; again?: boolean; onDone: Done }) {
   useTitle('Sign in')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -41,7 +42,13 @@ export function SignInPage({ settings, onDone }: { settings: Settings; onDone: D
   const submit = () => run(async () => onDone(await api<SessionView>('POST', '/session', { username, password })))
   if (forgot) return <ForgotPage login={username} onBack={() => setForgot(false)} />
   return (
-    <EntryLayout title="Sign in">
+    <EntryLayout title={again ? 'Sign in again' : 'Sign in'}>
+      {application && (
+        <Typography variant="body2">
+          {again ? 'This is needed to continue to ' : 'Continue to '}
+          <strong>{application}</strong>.
+        </Typography>
+      )}
       <Form onSubmit={submit}>
         <ErrorNotice error={error} />
         <Field label="Username or email address" value={username} onChange={setUsername} error={error?.fields.username} autoComplete="username" slotProps={PLAIN} autoFocus />

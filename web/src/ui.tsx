@@ -26,8 +26,8 @@ import { ApiError, type LinkDelivery, type Role, type User } from './api'
 export const ROLES: { role: Role; name: string; description: string }[] = [
   { role: 'OWNER', name: 'Owner', description: 'Can do everything, including choosing other administrators.' },
   { role: 'USER_ADMIN', name: 'User administrator', description: 'Manages users and groups, except accounts that hold a role.' },
-  { role: 'APP_ADMIN', name: 'Application administrator', description: 'Can view users and groups. Application settings arrive in a later version.' },
-  { role: 'AUDITOR', name: 'Auditor', description: 'Can view users, groups and the audit log, but change nothing.' },
+  { role: 'APP_ADMIN', name: 'Application administrator', description: 'Manages applications and who can open them. Can view users and groups.' },
+  { role: 'AUDITOR', name: 'Auditor', description: 'Can view users, groups, applications and the audit log, but change nothing.' },
 ]
 export const roleName = (role: Role) => ROLES.find((r) => r.role === role)!.name
 
