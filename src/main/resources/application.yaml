@@ -1,0 +1,25 @@
+spring:
+  application.name: identity-manager
+  datasource:
+    url: ${IDM_DB_URL:jdbc:postgresql://localhost:5432/idm}
+    username: ${IDM_DB_USER:idm}
+    password: ${IDM_DB_PASSWORD:}
+  session:
+    timeout: 60m          # signed out after this long without activity
+    jdbc.initialize-schema: never   # Flyway creates the tables
+  jackson.deserialization.fail-on-unknown-properties: true
+  web.resources.add-mappings: false # WebConfig serves the web interface
+server:
+  shutdown: graceful
+  error.include-message: never
+  servlet.session.cookie:
+    name: IDM_SESSION
+    http-only: true
+    same-site: lax
+  # Leave as "none" unless a reverse proxy you control overwrites X-Forwarded-*.
+  # Otherwise anyone could fake their address and dodge the sign-in limits.
+  forward-headers-strategy: ${IDM_FORWARD_HEADERS:none}
+management:
+  endpoint.health.probes.enabled: true
+idm:
+  session-max-age: 12h    # signed out after this long, even when active

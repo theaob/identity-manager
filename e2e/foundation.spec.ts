@@ -1,0 +1,134 @@
+import { expect, test, type Page } from '@playwright/test'
+
+// Runs against a new installation, because it starts with the setup page:
+//   IDM_SETUP_CODE=<code from the server log> npm test
+const code = process.env.IDM_SETUP_CODE
+const shots = process.env.IDM_SCREENSHOTS
+const problems: string[] = []
+
+function watch(page: Page) {
+  page.on('pageerror', (e) => problems.push(`page error: ${e.message}`))
+  page.on('console', (m) => {
+    // Refused sign-ins are expected, and browsers log those as failed resources.
+    if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) problems.push(`console: ${m.text()}`)
+  })
+}
+const shot = async (page: Page, name: string) => {
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  expect(overflow, `${name} fits the window`).toBeLessThanOrEqual(0)
+  if (shots) await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true })
+}
+
+test('an administrator installs the app and manages people in the browser', async ({ page, browser }) => {
+  test.skip(!code, 'Set IDM_SETUP_CODE')
+  watch(page)
+
+  // First-run setup
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Set up Identity manager' })).toBeVisible()
+  await page.getByLabel('Setup code').fill('wrong-code')
+  await page.getByLabel('Full name').fill('Deniz Aydın')
+  await page.getByLabel('Username').fill('deniz')
+  await page.getByLabel('Email address').fill('deniz@example.test')
+  await page.getByLabel('Password').fill('violet harbour kettle')
+  await page.getByRole('button', { name: 'Create owner account' }).click()
+  await expect(page.getByText('This is not the setup code')).toBeVisible()
+  await shot(page, 'setup')
+  await page.getByLabel('Setup code').fill(code!)
+  await page.getByRole('button', { name: 'Create owner account' }).click()
+  await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible()
+
+  // Create a user
+  await page.getByRole('button', { name: 'New user' }).click()
+  await page.getByRole('button', { name: 'Create user' }).click()
+  await expect(page.getByText('Enter an email address')).toBeVisible()
+  await page.getByLabel('Full name').fill('Ayşe Kaya')
+  await page.getByLabel('Username').fill('ayse')
+  await page.getByLabel('Email address').fill('ayse@example.test')
+  await page.getByRole('button', { name: 'Create user' }).click()
+  const temporary = await page.locator('dialog code').innerText()
+  await shot(page, 'temporary-password')
+  await page.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByRole('heading', { name: 'Ayşe Kaya' })).toBeVisible()
+  const ayseUrl = page.url()
+
+  // Nested groups
+  await page.getByRole('link', { name: 'Groups', exact: true }).click()
+  for (const name of ['Engineering', 'Platform team']) {
+    await page.getByRole('link', { name: 'Groups', exact: true }).first().click()
+    await page.getByRole('button', { name: 'New group' }).click()
+    await page.getByLabel('Name', { exact: true }).fill(name)
+    await page.getByRole('button', { name: 'Create group' }).click()
+    await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible()
+  }
+  await page.getByLabel('Add a user').fill('ay')
+  await page.getByRole('button', { name: 'Ayşe Kaya (ayse)' }).click()
+  await expect(page.getByRole('link', { name: 'Ayşe Kaya' })).toBeVisible()
+  await page.getByRole('link', { name: 'Groups', exact: true }).first().click()
+  await page.getByRole('link', { name: 'Engineering' }).click()
+  await page.getByLabel('Add a group').fill('platform')
+  await page.getByRole('button', { name: 'Platform team' }).click()
+  await expect(page.getByRole('link', { name: 'Platform team' })).toBeVisible()
+  await shot(page, 'group')
+
+  // Give a role; the group list shows the inherited membership
+  await page.goto(ayseUrl)
+  await expect(page.getByRole('listitem').filter({ hasText: 'Engineering through another group' })).toBeVisible()
+  await page.getByLabel('Auditor').check()
+  await page.getByRole('button', { name: 'Save roles' }).click()
+  await expect(page.getByText('none → Auditor')).toBeVisible()
+  await shot(page, 'user')
+
+  // The new person signs in and must choose a password
+  const context = await browser.newContext({ viewport: { width: 390, height: 780 }, colorScheme: 'dark' })
+  const theirs = await context.newPage()
+  watch(theirs)
+  await theirs.goto('/')
+  await theirs.getByLabel('Username or email address').fill('ayse')
+  await theirs.getByLabel('Password').fill('not this one')
+  await theirs.getByRole('button', { name: 'Sign in' }).click()
+  await expect(theirs.getByRole('alert')).toHaveText('The username or password is wrong.')
+  await shot(theirs, 'phone-sign-in')
+  await theirs.getByLabel('Password').fill(temporary)
+  await theirs.getByRole('button', { name: 'Sign in' }).click()
+  await theirs.getByLabel('Temporary password').fill(temporary)
+  await theirs.getByLabel('New password', { exact: true }).fill('copper meadow lantern')
+  await theirs.getByLabel('New password again').fill('something different')
+  await theirs.getByRole('button', { name: 'Change password' }).click()
+  await expect(theirs.getByText('The two passwords are different.')).toBeVisible()
+  await theirs.getByLabel('New password again').fill('copper meadow lantern')
+  await theirs.getByRole('button', { name: 'Change password' }).click()
+
+  // An auditor can look but not change
+  await expect(theirs.getByRole('heading', { name: 'Users' })).toBeVisible()
+  await expect(theirs.getByRole('button', { name: 'New user' })).toHaveCount(0)
+  await theirs.getByRole('link', { name: 'Audit log' }).click()
+  await expect(theirs.getByRole('cell', { name: 'Finished setup' })).toBeVisible()
+  await shot(theirs, 'phone-audit')
+  await theirs.goto(ayseUrl)
+  await expect(theirs.getByLabel('Full name')).toBeDisabled()
+
+  // Disabling ends their session at once
+  await page.getByRole('button', { name: 'Disable' }).click()
+  await page.getByRole('button', { name: 'Disable account' }).click()
+  await expect(page.getByRole('button', { name: 'Enable' })).toBeVisible()
+  await theirs.getByRole('link', { name: 'Groups', exact: true }).first().click()
+  await expect(theirs.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+  // The last owner is protected, and the log tells the story
+  await page.getByRole('link', { name: 'Users', exact: true }).first().click()
+  await shot(page, 'users')
+  await page.getByRole('link', { name: 'Deniz Aydın' }).click()
+  await page.getByLabel('Owner').uncheck()
+  await page.getByRole('button', { name: 'Save roles' }).click()
+  await expect(page.getByText('This is the last active owner')).toBeVisible()
+  await page.getByRole('link', { name: 'Audit log' }).click()
+  await expect(page.getByRole('cell', { name: 'Disabled user' })).toBeVisible()
+  await shot(page, 'audit')
+
+  await page.getByRole('link', { name: 'My account' }).click()
+  await shot(page, 'account')
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  expect(problems).toEqual([])
+})

@@ -1,0 +1,12 @@
+.gradle/
+.kotlin/
+build/
+web/node_modules/
+web/dist/
+e2e/node_modules/
+e2e/test-results/
+.env
+certs/
+*.log
+.idea/
+.vscode/

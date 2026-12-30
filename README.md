@@ -1,0 +1,116 @@
+# Identity manager
+
+A standalone identity manager for an internal network. It has its own directory of users and groups, so it needs no Active Directory.
+
+**This version covers phase 1:** installation, first-run setup, users, nested groups, administrator roles, password sign-in and an audit log. Signing in to *other* applications (OpenID Connect), Kerberos and importing users from Active Directory come in later phases.
+
+## Install
+
+You need Docker with Compose 2.24.4 or later.
+
+1. Create the settings file and put a random database password in it:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   ```bash
+   sed -i "s/^IDM_DB_PASSWORD=.*/IDM_DB_PASSWORD=$(openssl rand -hex 24)/" .env
+   ```
+
+2. Build and start:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+3. Read the setup code from the log. A new code is printed at each start until setup is finished.
+
+   ```bash
+   docker compose logs app
+   ```
+
+4. Open <http://localhost:8080> on the same machine, enter the code and create the first owner account.
+
+**Create a second owner soon.** There is no recovery command yet, so if the only owner forgets their password, nobody can reset it.
+
+## Open it to the network
+
+Until HTTPS is set up, the app only answers on the machine it runs on, because passwords must not cross the network unencrypted.
+
+1. Get a certificate for the server's name from your internal certificate authority.
+2. Save it as `certs/tls.crt` (followed by any intermediate certificates) and its private key as `certs/tls.key` (PEM, without a passphrase).
+3. Let the app's user (id 10001) read the key, and nobody else:
+
+   ```bash
+   sudo chown 10001 certs/tls.key && sudo chmod 400 certs/tls.key
+   ```
+
+4. Start with both files:
+
+   ```bash
+   docker compose -f compose.yaml -f compose.https.yaml up -d
+   ```
+
+The app now answers on port 443. Restart it after renewing the certificate.
+
+**Behind a reverse proxy instead?** Keep the default setup, let the proxy handle HTTPS, and set `IDM_FORWARD_HEADERS=native` in `.env`. Only do this if the proxy overwrites the `X-Forwarded-*` headers. Otherwise anyone can fake their address and get around the sign-in limits.
+
+## Roles
+
+| Role | Can do |
+|---|---|
+| Owner | Everything, including giving roles to others |
+| User administrator | Manage users and groups, except accounts that hold a role |
+| Application administrator | View users and groups (application settings come in phase 3) |
+| Auditor | View users, groups and the audit log |
+
+Users without a role can sign in and change their own password. The last active owner cannot be removed or disabled. Users are disabled rather than deleted, so the audit log stays meaningful.
+
+## Security defaults
+
+- Passwords need at least 12 characters and are stored as Argon2id hashes.
+- After 5 failed sign-ins for an account from one address, further tries wait 30 seconds, doubling up to 15 minutes. There are wider limits for each account and each address.
+- Sessions end after 60 minutes without activity and after 12 hours in any case. Disabling a user, or resetting their password, ends their sessions at once.
+- The database refuses to change or delete audit entries. Someone with full control of the database could still remove that protection.
+
+## Back up and restore
+
+Everything is in the database:
+
+```bash
+docker compose exec -T db pg_dump -U idm -Fc idm > idm.dump
+```
+
+To restore, stop the app, load the file, and start the app again:
+
+```bash
+docker compose stop app
+```
+
+```bash
+docker compose exec -T db pg_restore -U idm -d idm --clean --if-exists < idm.dump
+```
+
+```bash
+docker compose start app
+```
+
+## Develop
+
+You need Java 21, Node 24 and Docker.
+
+| Task | Command |
+|---|---|
+| Server tests (start their own PostgreSQL) | `./gradlew test` |
+| Run the server; needs a PostgreSQL and `IDM_DB_*` | `./gradlew bootRun` |
+| Web interface with live reload | `cd web && npm ci && npm run dev` |
+| One jar with the web interface inside | `./gradlew bootJar` |
+
+The browser test runs the whole app from setup to audit log, so it needs a **new installation**. Pass it the code from the log:
+
+```bash
+cd e2e && npm ci && npx playwright install chromium && IDM_SETUP_CODE=the-code npm test
+```
+
+`src/main/kotlin/idm` has one folder per topic: `auth` (passwords, sessions, sign-in limits), `directory` (users and groups), `audit`, `setup` and `common`. Database changes go in a new file in `src/main/resources/db/migration`; never edit one that has been released.

@@ -1,0 +1,11 @@
+# Adds HTTPS for the whole network. Use together with compose.yaml. See README.md.
+services:
+  app:
+    environment:
+      SERVER_PORT: "8443"
+      SERVER_SSL_CERTIFICATE: file:/certs/tls.crt
+      SERVER_SSL_CERTIFICATE_PRIVATE_KEY: file:/certs/tls.key
+    ports: !override
+      - "${IDM_HTTPS_PORT:-443}:8443"
+    volumes:
+      - ./certs:/certs:ro
