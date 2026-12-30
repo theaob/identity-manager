@@ -16,9 +16,8 @@ services:
       retries: 12
 
   app:
-    # Downloaded from GitHub. `docker compose up --build` builds it from the source code instead.
+    # Downloaded from GitHub. compose.build.yaml builds it from the source code instead.
     image: ghcr.io/theaob/identity-manager:${IDM_VERSION:-latest}
-    build: .
     restart: unless-stopped
     depends_on:
       db:

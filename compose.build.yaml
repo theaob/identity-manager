@@ -1,0 +1,5 @@
+# Builds the app from this source code instead of downloading it. Use together with compose.yaml. See README.md.
+services:
+  app:
+    image: identity-manager:local
+    build: .

@@ -38,7 +38,7 @@ You need Docker with Compose 2.24.4 or later. On Windows, run the commands below
 
 **Create a second owner soon.** There is no recovery command yet, so if the only owner forgets their password, nobody can reset it.
 
-The other settings are described in [.env.example](.env.example). To build the image yourself instead of downloading it, clone this repository and start with `docker compose up -d --build`.
+The other settings are described in [.env.example](.env.example). To build the image yourself instead of downloading it, clone this repository and start with `docker compose -f compose.yaml -f compose.build.yaml up -d --build`.
 
 ## Update
 

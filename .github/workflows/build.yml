@@ -44,7 +44,7 @@ jobs:
       - name: Install the app as the README describes
         run: |
           echo "IDM_DB_PASSWORD=$(openssl rand -hex 24)" > .env
-          docker compose up -d --build
+          docker compose -f compose.yaml -f compose.build.yaml up -d --build
       - name: Install the browser
         working-directory: e2e
         run: npm ci && npx playwright install --with-deps chromium
