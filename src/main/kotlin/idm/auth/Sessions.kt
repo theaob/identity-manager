@@ -61,7 +61,10 @@ class BrowserSessions {
     fun start(account: Account, request: HttpServletRequest, response: HttpServletResponse) {
         // A brand-new session, so an ID planted before sign-in is worthless afterwards.
         request.getSession(false)?.invalidate()
-        request.getSession(true)
+        val session = request.getSession(true)
+        // So that people recognise their sessions. See MySessions.
+        session.setAttribute(IP, request.remoteAddr)
+        session.setAttribute(USER_AGENT, request.getHeader("User-Agent")?.take(500))
         val context = SecurityContextHolder.createEmptyContext()
         context.authentication = UsernamePasswordAuthenticationToken.authenticated(
             SessionPrincipal(account.id, account.authVersion), null, emptyList(),
@@ -73,6 +76,11 @@ class BrowserSessions {
     fun end(request: HttpServletRequest) {
         request.getSession(false)?.invalidate()
         SecurityContextHolder.clearContext()
+    }
+
+    companion object {
+        const val IP = "ip"
+        const val USER_AGENT = "userAgent"
     }
 }
 

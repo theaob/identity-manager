@@ -73,6 +73,14 @@ export interface UserWithLink {
   user: User
   link: LinkDelivery
 }
+export interface MySession {
+  id: string
+  current: boolean
+  signedInAt: string
+  lastUsedAt: string
+  ip: string | null
+  userAgent: string | null
+}
 export interface Settings {
   mail: boolean
 }

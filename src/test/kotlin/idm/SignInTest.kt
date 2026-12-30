@@ -108,6 +108,30 @@ class SignInTest : AppTest() {
     }
 
     @Test
+    fun `people see their own sessions and can end them`() {
+        val person = person()
+        val second = browser().also { it.signIn(person.username, person.password) }
+        val third = browser().also { it.signIn(person.username, person.password) }
+
+        val list = person.browser.get("/api/me/sessions")
+        assertThat(list.body!!.toList().map { it.get("current").asBoolean() }).containsExactly(true, false, false)
+        assertThat(list.text("0.ip")).isEqualTo("127.0.0.1")
+        assertThat(list.text("0.userAgent")).contains("Java")
+        listOf(person.browser, second, third).forEach { assertThat(list.content).doesNotContain(sessionId(it)) }
+
+        val secondsOwn = second.get("/api/me/sessions").text("0.id")
+        assertThat(owner.delete("/api/me/sessions/$secondsOwn").status).describedAs("someone else's session").isEqualTo(404)
+        assertThat(person.browser.delete("/api/me/sessions/$secondsOwn").status).isEqualTo(204)
+        assertThat(second.get("/api/session")["user"].isNull).isTrue()
+        assertThat(third.get("/api/session")["user"].isNull).isFalse()
+
+        assertThat(person.browser.delete("/api/me/sessions").status).isEqualTo(204)
+        assertThat(third.get("/api/session")["user"].isNull).isTrue()
+        assertThat(person.browser.get("/api/me/sessions").body!!.size()).isEqualTo(1)
+        assertThat(browser().get("/api/me/sessions").status).isEqualTo(401)
+    }
+
+    @Test
     fun `the session gets a new id at sign-in and dies at sign-out`() {
         val person = person()
         val browser = browser()

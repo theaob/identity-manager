@@ -17,6 +17,7 @@ const ACTIONS: Record<string, string> = {
   'setup.completed': 'Finished setup',
   'session.sign_in': 'Signed in',
   'session.sign_out': 'Signed out',
+  'session.ended': 'Ended other sessions',
   'user.created': 'Created user',
   'user.updated': 'Edited user',
   'user.disabled': 'Disabled user',
