@@ -147,9 +147,13 @@ class SignIn(
             throw ApiException(HttpStatus.UNAUTHORIZED, ErrorBody("wrong_credentials", "The username or password is wrong."))
         }
         throttle.succeeded(login, ip)
+        completed(account, ip)
+        return account
+    }
+
+    fun completed(account: Account, ip: String) {
         users.recordSignIn(account.id)
         audit.record(Actor(account.id, account.username, account.roles, account.mustChangePassword, ip), "session.sign_in", account.auditTarget())
-        return account
     }
 
     fun changePassword(actor: Actor, request: ChangePasswordRequest, ip: String): Account {

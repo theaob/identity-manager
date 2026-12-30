@@ -67,6 +67,7 @@ class AppPasswordVerifier(private val hasher: PasswordHasher) : PasswordVerifier
 class Passwords(
     private val db: JdbcClient,
     private val hasher: PasswordHasher,
+    private val links: LinkStore,
     verifiers: List<PasswordVerifier>,
 ) {
     private val byOwner = verifiers.associateBy { it.owner }
@@ -79,7 +80,7 @@ class Passwords(
         return byOwner.getValue(account.owner).verify(account, password)
     }
 
-    /** Stores a new password and ends every session of the account. */
+    /** Stores a new password, ends every session of the account and cancels its open links. */
     fun set(account: Account, password: String, temporary: Boolean) {
         check(account.owner == AccountOwner.APP) { "The app only sets passwords of accounts it owns" }
         db.sql(
@@ -89,6 +90,20 @@ class Passwords(
             where id = :id
             """,
         ).param("hash", hasher.hash(password)).param("temporary", temporary).param("id", account.id).update()
+        links.deleteAll(account.id)
+    }
+
+    /** Removes the password, so that nobody can sign in with it until the person has chosen a new one. */
+    fun clear(account: Account) {
+        check(account.owner == AccountOwner.APP) { "The app only changes passwords of accounts it owns" }
+        db.sql(
+            """
+            update users set password_hash = null, must_change_password = false,
+                             auth_version = auth_version + 1, updated_at = now()
+            where id = :id
+            """,
+        ).param("id", account.id).update()
+        links.deleteAll(account.id)
     }
 
     fun check(checks: Checks, field: String, password: String, username: String, email: String) {
@@ -99,8 +114,8 @@ class Passwords(
         checks.that(personal.none { password.contains(it, ignoreCase = true) }, field, "Do not include the username or email address.")
     }
 
-    /** A password an administrator hands over once, without characters that are easy to confuse. */
-    fun generateTemporary(): String =
+    /** A code that people copy by hand, without characters that are easy to confuse. */
+    fun generateCode(): String =
         (1..4).joinToString("-") { (1..5).map { ALPHABET[random.nextInt(ALPHABET.length)] }.joinToString("") }
 
     companion object {

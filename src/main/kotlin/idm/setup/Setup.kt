@@ -64,7 +64,7 @@ class Setup(
     @EventListener(ApplicationReadyEvent::class)
     fun announceCode() {
         if (!required()) return
-        val code = passwords.generateTemporary()
+        val code = passwords.generateCode()
         val stored = db.sql("update setup_state set code_hash = :hash where completed_at is null").param("hash", hash(code)).update()
         if (stored > 0) log.warn("\n\n    Setup is not finished. Open the web interface and enter this setup code:\n\n        {}\n", code)
     }

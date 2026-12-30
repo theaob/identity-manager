@@ -21,11 +21,11 @@ import MenuItem from '@mui/material/MenuItem'
 import Toolbar from '@mui/material/Toolbar'
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { Link as RouterLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
-import { api, ApiError, setSessionListener, type CurrentUser, type Permission } from './api'
+import { api, ApiError, setSessionListener, type CurrentUser, type Permission, type Settings } from './api'
 import { Brand } from './Brand'
 import { AccountPage } from './pages/Account'
 import { AuditLogPage } from './pages/Audit'
-import { EntryLayout, NewPasswordPage, SetupPage, SignInPage } from './pages/Entry'
+import { EntryLayout, LinkPage, NewPasswordPage, SetupPage, SignInPage } from './pages/Entry'
 import { GroupPage, GroupsPage } from './pages/Groups'
 import { UserPage, UsersPage } from './pages/Users'
 import { Loading } from './ui'
@@ -33,6 +33,7 @@ import { Loading } from './ui'
 interface Session {
   user: CurrentUser
   can: (permission: Permission) => boolean
+  settings: Settings
   refresh: () => Promise<void>
 }
 const SessionContext = createContext<Session | null>(null)
@@ -42,11 +43,15 @@ type State = { step: 'loading' | 'setup' | 'signed-out' } | { step: 'failed'; er
 
 export function App() {
   const [state, setState] = useState<State>({ step: 'loading' })
+  const [settings, setSettings] = useState<Settings>({ mail: false })
+  const { pathname } = useLocation()
+  const navigate = useNavigate()
 
   const enter = useCallback((user: CurrentUser) => setState({ step: 'signed-in', user }), [])
   const refresh = useCallback(async () => {
     try {
-      const { user } = await api<{ user: CurrentUser | null }>('GET', '/session')
+      const [{ user }, settings] = await Promise.all([api<{ user: CurrentUser | null }>('GET', '/session'), api<Settings>('GET', '/settings')])
+      setSettings(settings)
       if (user) return enter(user)
       const { required } = await api<{ required: boolean }>('GET', '/setup')
       setState({ step: required ? 'setup' : 'signed-out' })
@@ -60,6 +65,19 @@ export function App() {
     void refresh()
   }, [refresh])
 
+  // One-time links work for everyone, also in a browser where someone is signed in.
+  if (pathname === '/link' && !['loading', 'failed', 'setup'].includes(state.step)) {
+    const leave = () => void navigate('/', { replace: true })
+    return (
+      <LinkPage
+        onDone={(user) => {
+          enter(user)
+          leave()
+        }}
+        onLeave={leave}
+      />
+    )
+  }
   switch (state.step) {
     case 'loading':
       return <Loading />
@@ -75,11 +93,11 @@ export function App() {
     case 'setup':
       return <SetupPage onDone={enter} />
     case 'signed-out':
-      return <SignInPage onDone={enter} />
+      return <SignInPage mail={settings.mail} onDone={enter} />
     case 'signed-in':
       if (state.user.mustChangePassword) return <NewPasswordPage user={state.user} onDone={enter} onSignOut={refresh} />
       return (
-        <SessionContext value={{ user: state.user, can: (p) => state.user.permissions.includes(p), refresh }}>
+        <SessionContext value={{ user: state.user, can: (p) => state.user.permissions.includes(p), settings, refresh }}>
           <Console />
         </SessionContext>
       )

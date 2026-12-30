@@ -21,7 +21,11 @@ const ACTIONS: Record<string, string> = {
   'user.updated': 'Edited user',
   'user.disabled': 'Disabled user',
   'user.enabled': 'Enabled user',
+  'user.invited': 'Sent a new invitation',
   'user.password_reset': 'Reset password',
+  'user.reset_requested': 'Asked for a password link',
+  'user.password_chosen': 'Chose a password with a link',
+  'user.recovery_started': 'Started recovery on the server',
   'user.password_changed': 'Changed own password',
   'user.roles_changed': 'Changed roles',
   'group.created': 'Created group',
@@ -36,7 +40,11 @@ const FAILURES: Record<string, string> = {
   unknown_account: 'No such account',
   wrong_password: 'Wrong password',
   account_disabled: 'Account is disabled',
+  no_active_account: 'No active account',
+  too_many_requests: 'Too many requests',
+  mail_failed: 'The email could not be sent',
 }
+const PURPOSES: Record<string, string> = { INVITATION: 'Invitation', RESET: 'Password link', RECOVERY: 'Recovery on the server' }
 const FIELDS: Record<string, string> = { username: 'Username', email: 'Email', displayName: 'Name', name: 'Name', description: 'Description' }
 
 function describe({ action, details }: AuditEvent): string {
@@ -45,6 +53,7 @@ function describe({ action, details }: AuditEvent): string {
     const [before, after] = (details.roles as Role[][]).map((roles) => roles.map(roleName).join(', ') || 'none')
     return `${before} → ${after}`
   }
+  if (typeof details.purpose === 'string') return PURPOSES[details.purpose] ?? details.purpose
   if (typeof details.user === 'string') return details.user
   if (typeof details.group === 'string') return details.group
   return Object.entries(details)

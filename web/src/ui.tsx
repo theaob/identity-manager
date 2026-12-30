@@ -21,7 +21,7 @@ import TextField, { type TextFieldProps } from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link as RouterLink } from 'react-router'
-import { ApiError, type Role, type Status } from './api'
+import { ApiError, type LinkDelivery, type Role, type User } from './api'
 
 export const ROLES: { role: Role; name: string; description: string }[] = [
   { role: 'OWNER', name: 'Owner', description: 'Can do everything, including choosing other administrators.' },
@@ -206,7 +206,7 @@ export function FormDialog(props: { title: string; confirm: string; busy: boolea
   )
 }
 
-export function ConfirmDialog(props: { title: string; children: ReactNode; confirm: string; danger?: boolean; action: () => Promise<unknown>; onClose: () => void }) {
+export function ConfirmDialog(props: { title: string; children: ReactNode; confirm: string; danger?: boolean; options?: ReactNode; action: () => Promise<unknown>; onClose: () => void }) {
   const { busy, error, run } = useAction()
   const id = useId()
   return (
@@ -216,6 +216,7 @@ export function ConfirmDialog(props: { title: string; children: ReactNode; confi
         <DialogContentText id={`${id}-text`} sx={{ mb: error ? 2 : 0 }}>
           {props.children}
         </DialogContentText>
+        {props.options}
         <ErrorNotice error={error} />
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2.5 }}>
@@ -233,25 +234,40 @@ export function ConfirmDialog(props: { title: string; children: ReactNode; confi
   )
 }
 
-/** Closes only with its button, because the password cannot be shown again. */
-export function TemporaryPasswordDialog({ name, password, onClose }: { name: string; password: string; onClose: () => void }) {
+/** Text to copy, such as a link. The clipboard only works over HTTPS or on localhost. Elsewhere people select the text. */
+export function CopyBox({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
-  const id = useId()
-  // The clipboard only works over HTTPS or on localhost. Elsewhere people select the text.
-  const copy = navigator.clipboard && (() => navigator.clipboard.writeText(password).then(() => setCopied(true)))
+  const copy = navigator.clipboard && (() => navigator.clipboard.writeText(text).then(() => setCopied(true)))
   return (
-    <Dialog open aria-labelledby={id} maxWidth="xs" fullWidth>
-      <DialogTitle id={id}>Temporary password for {name}</DialogTitle>
+    <Paper variant="outlined" sx={{ px: 2, py: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2 }}>
+      <Box component="code" sx={{ userSelect: 'all', overflowWrap: 'anywhere', minWidth: 0, whiteSpace: 'pre-wrap' }}>
+        {text}
+      </Box>
+      {copy && <Button onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>}
+    </Paper>
+  )
+}
+
+/** Closes only with its button, because the link cannot be shown again. */
+export function LinkDialog({ name, link, onClose }: { name: string; link: LinkDelivery; onClose: () => void }) {
+  const id = useId()
+  const invitation = link.purpose === 'INVITATION'
+  // The administrator's own address is known to work. See AccountLinks.address for why the token comes after #.
+  const { origin, hostname } = window.location
+  return (
+    <Dialog open aria-labelledby={id} maxWidth="sm" fullWidth>
+      <DialogTitle id={id}>{invitation ? `Invitation for ${name}` : `Password link for ${name}`}</DialogTitle>
       <DialogContent>
-        <DialogContentText>
-          Give this to them in person or over a private channel. It is shown only once, and they must replace it when they first sign in.
-        </DialogContentText>
-        <Paper variant="outlined" sx={{ mt: 2, px: 2, py: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2 }}>
-          <Box component="code" sx={{ fontSize: '1.0625rem', userSelect: 'all', overflowWrap: 'anywhere' }}>
-            {password}
-          </Box>
-          {copy && <Button onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>}
-        </Paper>
+        <Stack sx={{ gap: 2 }}>
+          {link.mailFailed && <Alert severity="warning">The email could not be sent. The reason is in the server log.</Alert>}
+          <DialogContentText>
+            Give this link only to them, in person or over a private channel. They choose their own password with it. It works once, until {formatTime(link.expiresAt)}, and is not shown again.
+          </DialogContentText>
+          <CopyBox text={`${origin}/link#${link.token}`} />
+          {['localhost', '127.0.0.1', '[::1]'].includes(hostname) && (
+            <Muted>This address only works on this computer. To invite people on other computers, open Identity Manager at its network address first.</Muted>
+          )}
+        </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2.5 }}>
         <Button variant="contained" onClick={onClose}>
@@ -262,8 +278,10 @@ export function TemporaryPasswordDialog({ name, password, onClose }: { name: str
   )
 }
 
-export function StatusChip({ status }: { status: Status }) {
-  return status === 'ACTIVE' ? <Chip label="Active" size="small" color="success" variant="outlined" /> : <Chip label="Disabled" size="small" />
+export function StatusChip({ user }: { user: Pick<User, 'status'> & Partial<Pick<User, 'waiting' | 'lastSignInAt'>> }) {
+  if (user.status === 'DISABLED') return <Chip label="Disabled" size="small" />
+  if (user.waiting) return <Chip label={user.lastSignInAt ? 'Password reset' : 'Invited'} size="small" color="info" variant="outlined" />
+  return <Chip label="Active" size="small" color="success" variant="outlined" />
 }
 
 export function Loading() {

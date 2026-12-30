@@ -36,7 +36,7 @@ You need Docker with Compose 2.24.4 or later. On Windows, run the commands below
 
 4. Open <http://localhost:8080> on the same machine, enter the code and create the first owner account.
 
-**Create a second owner soon.** There is no recovery command yet, so if the only owner forgets their password, nobody can reset it.
+**Create a second owner soon**, so that one can help the other. If no owner can sign in, see [Locked out](#locked-out).
 
 The other settings are described in [.env.example](.env.example). To build the image yourself instead of downloading it, clone this repository and start with `docker compose -f compose.yaml -f compose.build.yaml up -d --build`.
 
@@ -79,6 +79,25 @@ The app now answers on port 443. Use both files in every later command too, and 
 
 **Behind a reverse proxy instead?** Keep the default setup, let the proxy handle HTTPS, and set `IDM_FORWARD_HEADERS=native` in `.env`. Only do this if the proxy overwrites the `X-Forwarded-*` headers. Otherwise anyone can fake their address and get around the sign-in limits.
 
+Either way, set `IDM_PUBLIC_URL` in `.env` to the address people use, such as `https://id.example.com`. Links in emails point there.
+
+## Invitations and forgotten passwords
+
+Nobody but the person ever knows their password. When you create a user, they get a link to choose one. The link works once, for 7 days. Resetting a password works the same way: the old password stops working at once, and the link works for 24 hours.
+
+- **With a mail server**, the app emails the links, and the sign-in page offers "Forgot password?". Set the `IDM_MAIL_*` values from [.env.example](.env.example) in `.env`.
+- **Without one**, the app shows the link to the administrator, who passes it on in person or over a private channel.
+
+## Locked out
+
+If nobody can sign in as an owner, run this on the server with the username or email address of an owner:
+
+```bash
+docker compose exec app java -jar /app/identity-manager.jar recover the-username
+```
+
+It prints a link that works once, within an hour, to choose a new password. The audit log records it.
+
 ## Browsers
 
 The web interface is made with React and [Material UI](https://mui.com/material-ui/). It needs Chrome 117, Edge 121, Firefox 121, Safari 17 or later, and follows the light or dark setting of the device.
@@ -92,11 +111,11 @@ The web interface is made with React and [Material UI](https://mui.com/material-
 | Application administrator | View users and groups (application settings come in phase 3) |
 | Auditor | View users, groups and the audit log |
 
-Users without a role can sign in and change their own password. The last active owner cannot be removed or disabled. Users are disabled rather than deleted, so the audit log stays meaningful.
+Users without a role can sign in and change their own password. The last owner who is able to sign in cannot be removed or disabled. Users are disabled rather than deleted, so the audit log stays meaningful.
 
 ## Security defaults
 
-- Passwords need at least 12 characters and are stored as Argon2id hashes.
+- Passwords need at least 12 characters and are stored as Argon2id hashes. Of one-time links, only a hash is stored too.
 - After 5 failed sign-ins for an account from one address, further tries wait 30 seconds, doubling up to 15 minutes. There are wider limits for each account and each address.
 - Sessions end after 60 minutes without activity and after 12 hours in any case. Disabling a user, or resetting their password, ends their sessions at once.
 - The database refuses to change or delete audit entries. Someone with full control of the database could still remove that protection.

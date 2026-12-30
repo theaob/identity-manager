@@ -20,22 +20,22 @@ class SignInThrottle(private val db: JdbcClient) {
 
     private data class Counter(val key: String, val limit: Int)
 
-    private fun counters(login: String, ip: String): List<Counter> {
+    private fun counters(login: String, ip: String, what: String): List<Counter> {
         val name = login.trim().lowercase()
         return listOf(
-            Counter(hash("pair", name, ip), 5),
-            Counter(hash("account", name), 25),
-            Counter(hash("address", ip), 60),
+            Counter(hash(what, "pair", name, ip), 5),
+            Counter(hash(what, "account", name), 25),
+            Counter(hash(what, "address", ip), 60),
         ).sortedBy { it.key } // a fixed order, so two requests cannot deadlock
     }
 
     /**
      * Counts an attempt before the password is checked, so parallel guesses cannot slip past the limit.
-     * Returns null when the attempt may go ahead, or how long to wait.
+     * Returns null when the attempt may go ahead, or how long to wait. Each [what] is counted separately.
      */
     @Transactional
-    fun begin(login: String, ip: String): Duration? {
-        val counters = counters(login, ip)
+    fun begin(login: String, ip: String, what: String = SIGN_IN): Duration? {
+        val counters = counters(login, ip, what)
         val failures = counters.map { counter ->
             db.sql("insert into sign_in_throttle (key) values (:key) on conflict (key) do nothing")
                 .param("key", counter.key).update()
@@ -63,9 +63,9 @@ class SignInThrottle(private val db: JdbcClient) {
 
     /** Takes back the attempt counted by [begin], because the password was right. */
     @Transactional
-    fun succeeded(login: String, ip: String) {
-        val pair = hash("pair", login.trim().lowercase(), ip)
-        counters(login, ip).forEach {
+    fun succeeded(login: String, ip: String, what: String = SIGN_IN) {
+        val pair = hash(what, "pair", login.trim().lowercase(), ip)
+        counters(login, ip, what).forEach {
             db.sql(
                 """
                 update sign_in_throttle set blocked_until = null,
@@ -89,6 +89,7 @@ class SignInThrottle(private val db: JdbcClient) {
     }
 
     private companion object {
+        const val SIGN_IN = "sign-in"
         const val MAX_BLOCK_SECONDS = 15 * 60L
         const val FORGET_AFTER_MINUTES = 30
     }

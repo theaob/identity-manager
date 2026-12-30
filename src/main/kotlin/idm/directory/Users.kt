@@ -1,7 +1,11 @@
 package idm.directory
 
 import idm.audit.Audit
+import idm.auth.AccountLinks
 import idm.auth.Actor
+import idm.auth.LinkDelivery
+import idm.auth.LinkPurpose
+import idm.auth.LinkStore
 import idm.auth.Passwords
 import idm.auth.Permission
 import idm.auth.Role
@@ -14,6 +18,7 @@ import org.springframework.http.HttpStatus
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -34,26 +39,29 @@ data class UserView(
     val owner: AccountOwner,
     val status: AccountStatus,
     val roles: Set<Role>,
-    val mustChangePassword: Boolean,
+    /** The person still has to choose a password with a link, or replace a temporary one. */
+    val waiting: Boolean,
     val lastSignInAt: Instant?,
     val createdAt: Instant,
 )
 
 data class UserPage(val items: List<UserView>, val total: Int)
 data class RolesInput(val roles: Set<Role>)
-
-/** The only time a temporary password is ever shown. */
-data class TemporaryPassword(val user: UserView, val temporaryPassword: String)
+data class LinkOptions(val email: Boolean = true)
+data class UserWithLink(val user: UserView, val link: LinkDelivery)
 
 fun Account.toView() =
-    UserView(id, username, email, displayName, owner, status, roles, mustChangePassword, lastSignInAt, createdAt)
+    UserView(id, username, email, displayName, owner, status, roles, passwordHash == null || mustChangePassword, lastSignInAt, createdAt)
 
 @Service
 class Users(
     private val store: UserStore,
     private val passwords: Passwords,
+    private val links: AccountLinks,
+    private val linkStore: LinkStore,
     private val audit: Audit,
     private val db: JdbcClient,
+    private val transaction: TransactionTemplate,
 ) {
     fun search(actor: Actor, text: String?, status: AccountStatus?, limit: Int, offset: Int): UserPage {
         actor.require(Permission.READ_DIRECTORY)
@@ -66,15 +74,15 @@ class Users(
         return (store.find(id) ?: throw NotFound("The user")).toView()
     }
 
-    @Transactional
-    fun create(actor: Actor, input: UserInput): TemporaryPassword {
+    fun create(actor: Actor, input: UserInput): UserWithLink {
         actor.require(Permission.MANAGE_USERS)
         val clean = clean(input)
-        val account = store.find(store.insert(clean))!!
-        val password = passwords.generateTemporary()
-        passwords.set(account, password, temporary = true)
-        audit.record(actor, "user.created", account.auditTarget(), mapOf("email" to clean.email, "displayName" to clean.displayName))
-        return TemporaryPassword(store.find(account.id)!!.toView(), password)
+        val (account, link) = transaction.execute {
+            val account = store.find(store.insert(clean))!!
+            audit.record(actor, "user.created", account.auditTarget(), mapOf("email" to clean.email, "displayName" to clean.displayName))
+            account to links.issue(account)
+        }!!
+        return UserWithLink(account.toView(), links.deliver(account, link, byEmail = true))
     }
 
     @Transactional
@@ -88,6 +96,8 @@ class Users(
         }
         if (changes.isNotEmpty()) {
             store.update(id, clean)
+            // Links may have gone to the old address.
+            if (clean.email != account.email) linkStore.deleteAll(id)
             audit.record(actor, "user.updated", account.auditTarget(), changes)
         }
         return store.find(id)!!.toView()
@@ -103,18 +113,25 @@ class Users(
             keepOneOwner(id)
         }
         store.setStatus(id, status)
+        linkStore.deleteAll(id)
         audit.record(actor, if (status == AccountStatus.ACTIVE) "user.enabled" else "user.disabled", account.auditTarget())
         return store.find(id)!!.toView()
     }
 
-    @Transactional
-    fun resetPassword(actor: Actor, id: UUID): TemporaryPassword {
-        val account = manageable(actor, id)
-        if (id == actor.id) throw Conflict("own_account", "Change your own password on the My account page.")
-        val password = passwords.generateTemporary()
-        passwords.set(account, password, temporary = true)
-        audit.record(actor, "user.password_reset", account.auditTarget())
-        return TemporaryPassword(store.find(id)!!.toView(), password)
+    /** Takes the password away at once and makes a link to choose a new one. For a new user this is a new invitation. */
+    fun resetPassword(actor: Actor, id: UUID, byEmail: Boolean): UserWithLink {
+        val (account, link) = transaction.execute {
+            lockOwnerChanges()
+            val account = manageable(actor, id)
+            if (id == actor.id) throw Conflict("own_account", "Change your own password on the My account page.")
+            if (account.status != AccountStatus.ACTIVE) throw Conflict("disabled", "Enable the account first.")
+            keepOneOwner(id)
+            passwords.clear(account)
+            val link = links.issue(account)
+            audit.record(actor, if (link.purpose == LinkPurpose.INVITATION) "user.invited" else "user.password_reset", account.auditTarget())
+            store.find(id)!! to link
+        }!!
+        return UserWithLink(account.toView(), links.deliver(account, link, byEmail))
     }
 
     @Transactional
@@ -204,7 +221,8 @@ class UserController(private val users: Users, private val groups: Groups) {
     fun enable(@PathVariable id: UUID) = users.setStatus(Actor.current(), id, AccountStatus.ACTIVE)
 
     @PostMapping("/{id}/reset-password")
-    fun resetPassword(@PathVariable id: UUID) = users.resetPassword(Actor.current(), id)
+    fun resetPassword(@PathVariable id: UUID, @RequestBody(required = false) options: LinkOptions?) =
+        users.resetPassword(Actor.current(), id, (options ?: LinkOptions()).email)
 
     @PutMapping("/{id}/roles")
     fun setRoles(@PathVariable id: UUID, @RequestBody input: RolesInput) = users.setRoles(Actor.current(), id, input.roles)

@@ -37,7 +37,7 @@ class SecurityConfig {
         json: JsonMapper,
     ): SecurityFilterChain {
         http.authorizeHttpRequests {
-            it.requestMatchers("/api/setup", "/api/session").permitAll()
+            it.requestMatchers("/api/setup", "/api/session", "/api/settings", "/api/links/*").permitAll()
             it.requestMatchers("/api/**").authenticated()
             it.requestMatchers("/actuator/health/**").permitAll()
             it.requestMatchers("/actuator/**").denyAll()

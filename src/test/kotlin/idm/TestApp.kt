@@ -9,10 +9,14 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.junit.jupiter.api.BeforeEach
+import org.springframework.test.context.DynamicPropertyRegistrar
 import org.testcontainers.postgresql.PostgreSQLContainer
+import com.icegreen.greenmail.util.GreenMail
+import com.icegreen.greenmail.util.ServerSetup
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 import java.net.CookieManager
+import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -24,7 +28,19 @@ class Database {
     @Bean
     @ServiceConnection
     fun postgres() = PostgreSQLContainer("postgres:18-alpine")
+
+    @Bean
+    fun mailSettings() = DynamicPropertyRegistrar { registry ->
+        registry.add("idm.mail.host") { "localhost" }
+        registry.add("idm.mail.port") { mailbox.smtp.port }
+        registry.add("idm.mail.from") { "idm@example.test" }
+        registry.add("idm.mail.security") { "none" }
+        registry.add("idm.public-url") { "https://id.example.test/" }
+    }
 }
+
+/** A mail server inside the tests. */
+val mailbox = GreenMail(ServerSetup(ServerSocket(0).use { it.localPort }, "localhost", "smtp")).also { it.start() }
 
 data class Reply(val status: Int, val body: JsonNode?, val headers: java.net.http.HttpHeaders, val content: String) {
     operator fun get(path: String): JsonNode = body!!.at("/" + path.replace('.', '/'))
@@ -102,12 +118,15 @@ abstract class AppTest {
         val id = created.text("user.id")
         if (roles.isNotEmpty()) check(owner.put("/api/users/$id/roles", mapOf("roles" to roles.toList())).status == 200)
         val browser = browser()
-        check(browser.signIn(name, created.text("temporaryPassword")).status == 200)
         val password = "correct horse $id"
-        val changed = browser.post("/api/me/password", mapOf("currentPassword" to created.text("temporaryPassword"), "newPassword" to password))
-        check(changed.status == 200) { "password change failed: ${changed.body}" }
+        val chosen = browser.post("/api/links/password", mapOf("token" to linkFor(id), "password" to password))
+        check(chosen.status == 200) { "choosing a password failed: ${chosen.body}" }
         return Person(id, name, password, browser)
     }
+
+    /** Has an administrator make a link to pass on by hand, and returns its token. */
+    protected fun linkFor(userId: String): String =
+        owner.post("/api/users/$userId/reset-password", mapOf("email" to false)).text("link.token")
 
     companion object {
         const val CODE = "test-setup-code"

@@ -321,7 +321,7 @@ export function GroupPage() {
             {users.map((user) => (
               <ListItem key={user.id} divider disableGutters secondaryAction={removeButton(user.displayName, `users/${user.id}`)}>
                 <ListItemText primary={<PageLink to={`/users/${user.id}`}>{user.displayName}</PageLink>} secondary={user.username} />
-                {user.status === 'DISABLED' && <StatusChip status={user.status} />}
+                {user.status === 'DISABLED' && <StatusChip user={user} />}
               </ListItem>
             ))}
           </List>

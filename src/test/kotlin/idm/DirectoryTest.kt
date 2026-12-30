@@ -55,10 +55,12 @@ class DirectoryTest : AppTest() {
         assertThat(person.browser.get("/api/users").status).describedAs("old session stays dead").isEqualTo(401)
 
         val again = browser().also { assertThat(it.signIn(person.username, person.password).status).isEqualTo(200) }
-        val reset = owner.post("/api/users/${person.id}/reset-password")
+        val token = linkFor(person.id)
         assertThat(again.get("/api/session")["user"].isNull).isTrue()
         assertThat(browser().signIn(person.username, person.password).status).isEqualTo(401)
-        assertThat(browser().signIn(person.username, reset.text("temporaryPassword")).status).isEqualTo(200)
+        val chosen = browser().post("/api/links/password", mapOf("token" to token, "password" to "brand new secret"))
+        assertThat(chosen.status).isEqualTo(200)
+        assertThat(browser().signIn(person.username, "brand new secret").status).isEqualTo(200)
     }
 
     @Test
@@ -156,18 +158,19 @@ class DirectoryTest : AppTest() {
     fun `every change is audited and the log cannot be altered`() {
         val created = owner.post("/api/users", mapOf("username" to "audited", "email" to "audited@example.test", "displayName" to "Audited"))
         val id = created.text("user.id")
+        val token = linkFor(id)
         owner.put("/api/users/$id", mapOf("username" to "audited", "email" to "audited@example.test", "displayName" to "Renamed"))
         owner.post("/api/users/$id/disable")
         browser().signIn("audited", "wrong password")
         browser().signIn("My-Secret-Typed-Here", "wrong password")
 
         val events = owner.get("/api/audit?target=$id")
-        assertThat(events["items"].toList().map { it.get("action").asString() }).containsExactly("session.sign_in", "user.disabled", "user.updated", "user.created")
+        assertThat(events["items"].toList().map { it.get("action").asString() }).containsExactly("session.sign_in", "user.disabled", "user.updated", "user.invited", "user.created")
         assertThat(events.text("items.2.details.displayName.1")).isEqualTo("Renamed")
         assertThat(events.text("items.1.actorName")).isEqualTo("root")
 
         val everything = db.sql("select coalesce(string_agg(a::text, ' '), '') from audit_events a").query(String::class.java).single()
-        assertThat(everything).doesNotContain(created.text("temporaryPassword")).doesNotContain("My-Secret-Typed-Here").doesNotContain("argon2")
+        assertThat(everything).doesNotContain(token).doesNotContain("My-Secret-Typed-Here").doesNotContain("argon2")
 
         assertThatThrownBy { db.sql("update audit_events set action = 'x'").update() }.hasStackTraceContaining("append-only")
         assertThatThrownBy { db.sql("delete from audit_events").update() }.hasStackTraceContaining("append-only")

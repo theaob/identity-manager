@@ -19,11 +19,11 @@ import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import { useDeferredValue, useEffect, useState } from 'react'
 import { Link as RouterLink, useNavigate, useParams } from 'react-router'
-import { api, type Role, type Status, type TemporaryPassword, type User, type UserGroup } from '../api'
+import { api, type LinkDelivery, type Role, type Status, type User, type UserGroup, type UserWithLink } from '../api'
 import { useSession } from '../App'
 import {
-  Columns, ConfirmDialog, ErrorNotice, Facts, Field, Form, FormDialog, formatTime, Loading, Muted, PageLink, PageTitle, roleName, ROLES,
-  SearchField, Section, StatusChip, TemporaryPasswordDialog, useAction, useLoad, useMessage, useTitle,
+  Columns, ConfirmDialog, ErrorNotice, Facts, Field, Form, FormDialog, formatTime, LinkDialog, Loading, Muted, PageLink, PageTitle, roleName, ROLES,
+  SearchField, Section, StatusChip, useAction, useLoad, useMessage, useTitle,
 } from '../ui'
 import { AuditList } from './Audit'
 
@@ -108,7 +108,7 @@ export function UsersPage() {
                     <TableCell sx={WIDE_ONLY}>{user.email}</TableCell>
                     <TableCell sx={WIDE_ONLY}>{user.roles.map(roleName).join(', ')}</TableCell>
                     <TableCell>
-                      <StatusChip status={user.status} />
+                      <StatusChip user={user} />
                     </TableCell>
                     <TableCell sx={WIDE_ONLY}>{user.lastSignInAt ? formatTime(user.lastSignInAt) : <Muted>Never</Muted>}</TableCell>
                   </TableRow>
@@ -139,15 +139,23 @@ export function UsersPage() {
 
 function NewUserDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (user: User) => void }) {
   const [form, setForm] = useState({ displayName: '', username: '', email: '' })
-  const [created, setCreated] = useState<TemporaryPassword>()
+  const [created, setCreated] = useState<UserWithLink>()
   const { busy, error, run } = useAction()
-  if (created) {
-    return <TemporaryPasswordDialog name={created.user.displayName} password={created.temporaryPassword} onClose={() => onCreated(created.user)} />
-  }
+  const showMessage = useMessage()
+  const { settings } = useSession()
+  if (created) return <LinkDialog name={created.user.displayName} link={created.link} onClose={() => onCreated(created.user)} />
+  const create = () =>
+    run(async () => {
+      const result = await api<UserWithLink>('POST', '/users', form)
+      if (result.link.token) return setCreated(result)
+      showMessage(`Invitation sent to ${result.link.emailedTo}.`)
+      onCreated(result.user)
+    })
   return (
-    <FormDialog title="New user" confirm="Create user" busy={busy} onClose={onClose} onSubmit={() => run(async () => setCreated(await api('POST', '/users', form)))}>
+    <FormDialog title="New user" confirm="Create user" busy={busy} onClose={onClose} onSubmit={create}>
       <ErrorNotice error={error} />
       <DetailFields form={form} setForm={setForm} fields={error?.fields} autoFocus />
+      <Muted>{settings.mail ? 'They get an email with a link to choose their own password.' : 'Next, you get a link to pass on, with which they choose their own password.'}</Muted>
     </FormDialog>
   )
 }
@@ -192,7 +200,9 @@ function UserView({ user, reload }: { user: User; reload: () => Promise<void> })
   // The server enforces the same rule: only owners may change accounts that hold a role.
   const canEdit = session.can('MANAGE_USERS') && (user.roles.length === 0 || session.can('MANAGE_ROLES'))
   const [dialog, setDialog] = useState<'reset' | 'status' | null>(null)
-  const [password, setPassword] = useState<string>()
+  const [link, setLink] = useState<LinkDelivery>()
+  const [byEmail, setByEmail] = useState(session.settings.mail)
+  const invited = !user.lastSignInAt
   const [activity, setActivity] = useState(0)
   const changed = async (message?: string) => {
     await reload()
@@ -206,15 +216,17 @@ function UserView({ user, reload }: { user: User; reload: () => Promise<void> })
       <PageTitle
         title={
           <>
-            {user.displayName} <StatusChip status={user.status} />
+            {user.displayName} <StatusChip user={user} />
           </>
         }
       >
         {canEdit && !isSelf && (
           <>
-            <Button variant="outlined" onClick={() => setDialog('reset')}>
-              Reset password
-            </Button>
+            {active && (
+              <Button variant="outlined" onClick={() => setDialog('reset')}>
+                {invited ? 'New invitation' : 'Reset password'}
+              </Button>
+            )}
             <Button variant="outlined" color={active ? 'error' : 'primary'} onClick={() => setDialog('status')}>
               {active ? 'Disable' : 'Enable'}
             </Button>
@@ -222,7 +234,11 @@ function UserView({ user, reload }: { user: User; reload: () => Promise<void> })
         )}
       </PageTitle>
       {session.can('MANAGE_USERS') && !canEdit && <Alert severity="info">This person holds an administrator role, so only an owner can change the account.</Alert>}
-      {user.mustChangePassword && <Alert severity="info">This person still has a temporary password. They choose their own at the next sign-in.</Alert>}
+      {user.waiting && active && (
+        <Alert severity="info">
+          {invited ? 'This person has not chosen a password yet. Invitations work for 7 days.' : 'This person must choose a new password before they can sign in. Password links work for 24 hours.'}
+        </Alert>
+      )}
       <Columns>
         <DetailsSection user={user} editable={canEdit} onSaved={() => changed('Details saved.')} />
         <RolesSection user={user} editable={session.can('MANAGE_ROLES')} onSaved={() => changed('Roles saved.')} />
@@ -235,15 +251,23 @@ function UserView({ user, reload }: { user: User; reload: () => Promise<void> })
       )}
       {dialog === 'reset' && (
         <ConfirmDialog
-          title={`Reset the password of ${user.displayName}?`}
-          confirm="Reset password"
+          title={invited ? `Invite ${user.displayName} again?` : `Reset the password of ${user.displayName}?`}
+          confirm={invited ? 'Create invitation' : 'Reset password'}
           onClose={() => setDialog(null)}
           action={async () => {
-            setPassword((await api<TemporaryPassword>('POST', `/users/${user.id}/reset-password`)).temporaryPassword)
-            await changed()
+            const { link } = await api<UserWithLink>('POST', `/users/${user.id}/reset-password`, { email: byEmail })
+            if (link.token) setLink(link)
+            await changed(link.token ? undefined : `Link sent to ${link.emailedTo}.`)
           }}
+          options={
+            session.settings.mail && (
+              <FormControlLabel control={<Checkbox checked={byEmail} onChange={(e) => setByEmail(e.target.checked)} />} label={`Send the link to ${user.email}`} />
+            )
+          }
         >
-          They are signed out everywhere and get a temporary password, which you pass on to them.
+          {invited
+            ? 'They get a new link to choose their own password. Earlier links stop working.'
+            : 'Their password stops working and they are signed out everywhere. They get a link to choose a new one.'}
         </ConfirmDialog>
       )}
       {dialog === 'status' && (
@@ -259,10 +283,12 @@ function UserView({ user, reload }: { user: User; reload: () => Promise<void> })
         >
           {active
             ? 'They are signed out at once and cannot sign in. Their details, groups and history are kept.'
-            : 'They can sign in again with the password they had before.'}
+            : user.waiting
+              ? 'They need a new link before they can sign in.'
+              : 'They can sign in again with the password they had before.'}
         </ConfirmDialog>
       )}
-      {password && <TemporaryPasswordDialog name={user.displayName} password={password} onClose={() => setPassword(undefined)} />}
+      {link && <LinkDialog name={user.displayName} link={link} onClose={() => setLink(undefined)} />}
     </>
   )
 }

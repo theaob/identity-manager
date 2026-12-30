@@ -5,9 +5,10 @@ import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import Typography from '@mui/material/Typography'
 import { useState, type ReactNode } from 'react'
-import { api, type CurrentUser } from '../api'
+import { useLocation } from 'react-router'
+import { api, type CurrentUser, type LinkPurpose } from '../api'
 import { Brand } from '../Brand'
-import { ErrorNotice, Field, Form, Muted, PasswordField, useAction, useTitle } from '../ui'
+import { ErrorNotice, Field, Form, Loading, Muted, PasswordField, useAction, useLoad, useTitle } from '../ui'
 
 type Done = (user: CurrentUser) => void
 type SessionView = { user: CurrentUser }
@@ -29,12 +30,14 @@ export function EntryLayout({ title, children }: { title: string; children: Reac
   )
 }
 
-export function SignInPage({ onDone }: { onDone: Done }) {
+export function SignInPage({ mail, onDone }: { mail: boolean; onDone: Done }) {
   useTitle('Sign in')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [forgot, setForgot] = useState(false)
   const { busy, error, run } = useAction()
   const submit = () => run(async () => onDone((await api<SessionView>('POST', '/session', { username, password })).user))
+  if (forgot) return <ForgotPage login={username} onBack={() => setForgot(false)} />
   return (
     <EntryLayout title="Sign in">
       <Form onSubmit={submit}>
@@ -45,7 +48,82 @@ export function SignInPage({ onDone }: { onDone: Done }) {
           Sign in
         </Button>
       </Form>
-      <Muted>Forgotten your password? Ask an administrator to reset it.</Muted>
+      {mail ? (
+        <Button onClick={() => setForgot(true)}>Forgot password?</Button>
+      ) : (
+        <Muted>Forgot your password? Ask an administrator for a link to choose a new one.</Muted>
+      )}
+    </EntryLayout>
+  )
+}
+
+function ForgotPage({ login: initial, onBack }: { login: string; onBack: () => void }) {
+  useTitle('Forgot password')
+  const [login, setLogin] = useState(initial)
+  const [sent, setSent] = useState(false)
+  const { busy, error, run } = useAction()
+  const submit = () =>
+    run(async () => {
+      await api('POST', '/links/forgot', { login })
+      setSent(true)
+    })
+  return (
+    <EntryLayout title={sent ? 'Check your email' : 'Forgot password'}>
+      {sent ? (
+        <Typography variant="body2" role="status">
+          If there is an account for <strong>{login}</strong>, a link to choose a new password is on its way to its email address. It works for an hour. Nothing arrived? Ask an administrator.
+        </Typography>
+      ) : (
+        <Form onSubmit={submit}>
+          <Typography variant="body2">We send a link to the email address of your account.</Typography>
+          <ErrorNotice error={error} />
+          <Field label="Username or email address" value={login} onChange={setLogin} error={error?.fields.login} autoComplete="username" slotProps={PLAIN} autoFocus />
+          <Button type="submit" variant="contained" size="large" loading={busy}>
+            Send link
+          </Button>
+        </Form>
+      )}
+      <Button onClick={onBack}>Back to sign in</Button>
+    </EntryLayout>
+  )
+}
+
+/** Opened with a one-time link. The token is the part of the address after #. */
+export function LinkPage({ onDone, onLeave }: { onDone: Done; onLeave: () => void }) {
+  useTitle('Choose a password')
+  const token = useLocation().hash.slice(1)
+  const link = useLoad(() => api<{ purpose: LinkPurpose; username: string; displayName: string }>('POST', '/links/check', { token }), [token])
+  const [password, setPassword] = useState('')
+  const [repeated, setRepeated] = useState('')
+  const [mismatch, setMismatch] = useState(false)
+  const { busy, error, run } = useAction()
+  const submit = async () => {
+    setMismatch(password !== repeated)
+    if (password === repeated) await run(async () => onDone((await api<SessionView>('POST', '/links/password', { token, password })).user))
+  }
+  const problem = link.error ?? (error?.code === 'link_unusable' ? error : undefined)
+  if (problem) {
+    return (
+      <EntryLayout title={problem.code === 'link_unusable' ? 'This link does not work' : 'Not available'}>
+        <ErrorNotice error={problem} />
+        <Button onClick={onLeave}>Go to sign in</Button>
+      </EntryLayout>
+    )
+  }
+  if (!link.data) return <Loading />
+  const { purpose, username, displayName } = link.data
+  return (
+    <EntryLayout title="Choose your password">
+      <Typography variant="body2">{purpose === 'INVITATION' ? `Welcome, ${displayName}. This password is for your new account.` : `Hello, ${displayName}. You are signed out everywhere else when you save.`}</Typography>
+      <Form onSubmit={submit}>
+        <ErrorNotice error={error} />
+        <Field label="Username" value={username} onChange={() => {}} autoComplete="username" slotProps={{ input: { readOnly: true } }} />
+        <PasswordField label="Password" hint={PASSWORD_HINT} value={password} onChange={setPassword} error={error?.fields.password} autoComplete="new-password" autoFocus />
+        <PasswordField label="Password again" value={repeated} onChange={setRepeated} error={mismatch ? 'The two passwords are different.' : undefined} autoComplete="new-password" />
+        <Button type="submit" variant="contained" size="large" loading={busy}>
+          Save password
+        </Button>
+      </Form>
     </EntryLayout>
   )
 }

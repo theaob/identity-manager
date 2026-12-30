@@ -91,8 +91,9 @@ class UserStore(private val db: JdbcClient) {
         db.sql("update users set last_sign_in_at = now() where id = :id").param("id", id).update()
     }
 
+    /** Owners who can sign in. Someone who has not accepted the invitation yet does not count. */
     fun activeOwners(): Set<UUID> =
-        db.sql("select r.user_id from user_roles r join users u on u.id = r.user_id where r.role = 'OWNER' and u.status = 'ACTIVE'")
+        db.sql("select r.user_id from user_roles r join users u on u.id = r.user_id where r.role = 'OWNER' and u.status = 'ACTIVE' and u.password_hash is not null")
             .query { rs, _ -> rs.getObject("user_id", UUID::class.java) }.list().toSet()
 
     private fun map(rs: ResultSet, @Suppress("UNUSED_PARAMETER") row: Int) = Account(

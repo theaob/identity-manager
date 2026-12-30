@@ -27,6 +27,13 @@ services:
       IDM_DB_USER: idm
       IDM_DB_PASSWORD: ${IDM_DB_PASSWORD}
       IDM_FORWARD_HEADERS: ${IDM_FORWARD_HEADERS:-none}
+      IDM_PUBLIC_URL: ${IDM_PUBLIC_URL:-http://localhost:${IDM_HTTP_PORT:-8080}}
+      IDM_MAIL_HOST: ${IDM_MAIL_HOST:-}
+      IDM_MAIL_PORT: ${IDM_MAIL_PORT:-587}
+      IDM_MAIL_SECURITY: ${IDM_MAIL_SECURITY:-starttls}
+      IDM_MAIL_USERNAME: ${IDM_MAIL_USERNAME:-}
+      IDM_MAIL_PASSWORD: ${IDM_MAIL_PASSWORD:-}
+      IDM_MAIL_FROM: ${IDM_MAIL_FROM:-}
     # Only this machine can connect until HTTPS is set up, because passwords
     # must not cross the network unencrypted.
     ports:

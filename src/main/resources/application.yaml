@@ -23,3 +23,11 @@ management:
   endpoint.health.probes.enabled: true
 idm:
   session-max-age: 12h    # signed out after this long, even when active
+  public-url: ${IDM_PUBLIC_URL:http://localhost:8080}
+  mail:
+    host: ${IDM_MAIL_HOST:}
+    port: ${IDM_MAIL_PORT:587}
+    username: ${IDM_MAIL_USERNAME:}
+    password: ${IDM_MAIL_PASSWORD:}
+    from: ${IDM_MAIL_FROM:}
+    security: ${IDM_MAIL_SECURITY:starttls}  # starttls, tls or none

@@ -47,8 +47,8 @@ test('an administrator installs the app and manages people in the browser', asyn
   await page.getByLabel('Username').fill('ayse')
   await page.getByLabel('Email address').fill('ayse@example.test')
   await page.getByRole('button', { name: 'Create user' }).click()
-  const temporary = await page.getByRole('dialog').locator('code').innerText()
-  await shot(page, 'temporary-password')
+  const invitation = await page.getByRole('dialog').locator('code').innerText()
+  await shot(page, 'invitation')
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByRole('heading', { name: 'Ayşe Kaya' })).toBeVisible()
   const ayseUrl = page.url()
@@ -135,7 +135,7 @@ test('an administrator installs the app and manages people in the browser', asyn
   await expect(page.getByText('Roles saved.')).toBeVisible()
   await shot(page, 'user')
 
-  // The new person signs in and must choose a password
+  // The new person opens the invitation and chooses a password
   const context = await browser.newContext({ viewport: { width: 390, height: 780 }, colorScheme: 'dark' })
   const theirs = await context.newPage()
   watch(theirs)
@@ -145,15 +145,15 @@ test('an administrator installs the app and manages people in the browser', asyn
   await theirs.getByRole('button', { name: 'Sign in' }).click()
   await expect(theirs.getByRole('alert')).toHaveText('The username or password is wrong.')
   await shot(theirs, 'phone-sign-in')
-  await theirs.getByLabel('Password', { exact: true }).fill(temporary)
-  await theirs.getByRole('button', { name: 'Sign in' }).click()
-  await theirs.getByLabel('Temporary password').fill(temporary)
-  await theirs.getByLabel('New password', { exact: true }).fill('copper meadow lantern')
-  await theirs.getByLabel('New password again').fill('something different')
-  await theirs.getByRole('button', { name: 'Change password' }).click()
+  await theirs.goto(invitation)
+  await expect(theirs.getByText('Welcome, Ayşe Kaya.')).toBeVisible()
+  await theirs.getByLabel('Password', { exact: true }).fill('copper meadow lantern')
+  await theirs.getByLabel('Password again').fill('something different')
+  await theirs.getByRole('button', { name: 'Save password' }).click()
   await expect(theirs.getByText('The two passwords are different.')).toBeVisible()
-  await theirs.getByLabel('New password again').fill('copper meadow lantern')
-  await theirs.getByRole('button', { name: 'Change password' }).click()
+  await shot(theirs, 'phone-link')
+  await theirs.getByLabel('Password again').fill('copper meadow lantern')
+  await theirs.getByRole('button', { name: 'Save password' }).click()
 
   // An auditor can look but not change
   await expect(theirs.getByRole('heading', { name: 'Users' })).toBeVisible()
@@ -169,6 +169,12 @@ test('an administrator installs the app and manages people in the browser', asyn
   await expect(theirs.getByRole('textbox')).toHaveCount(0)
   await expect(theirs.getByRole('button', { name: 'Disable' })).toHaveCount(0)
   await shot(theirs, 'phone-user')
+
+  // A link works once
+  const again = await context.newPage()
+  await again.goto(invitation)
+  await expect(again.getByRole('heading', { name: 'This link does not work' })).toBeVisible()
+  await again.close()
 
   // Disabling ends their session at once
   await page.getByRole('button', { name: 'Disable' }).click()

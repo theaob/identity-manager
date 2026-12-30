@@ -82,9 +82,12 @@ class SignInTest : AppTest() {
 
     @Test
     fun `a temporary password only allows choosing a new one`() {
+        // Version 0.1 handed these out, so an upgraded installation may still have some.
         val created = owner.post("/api/users", mapOf("username" to "newcomer", "email" to "newcomer@example.test", "displayName" to "New Comer"))
         owner.put("/api/users/${created.text("user.id")}/roles", mapOf("roles" to listOf("OWNER")))
-        val temporary = created.text("temporaryPassword")
+        val temporary = "abcde-fghjk-mnpqr"
+        db.sql("update users set password_hash = :hash, must_change_password = true where username = 'newcomer'")
+            .param("hash", idm.auth.PasswordHasher().hash(temporary)).update()
         val browser = browser()
         assertThat(browser.signIn("newcomer", temporary)["user.mustChangePassword"].asBoolean()).isTrue()
         assertThat(browser.get("/api/users").text("code")).isEqualTo("password_change_required")

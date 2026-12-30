@@ -18,7 +18,8 @@ export interface User {
   displayName: string
   status: Status
   roles: Role[]
-  mustChangePassword: boolean
+  /** Still has to choose a password. */
+  waiting: boolean
   lastSignInAt: string | null
   createdAt: string
 }
@@ -59,9 +60,21 @@ export interface AuditPage {
   items: AuditEvent[]
   nextBefore: number | null
 }
-export interface TemporaryPassword {
+export type LinkPurpose = 'INVITATION' | 'RESET' | 'RECOVERY'
+export interface LinkDelivery {
+  purpose: LinkPurpose
+  expiresAt: string
+  /** Only set when the administrator has to pass the link on. */
+  token: string | null
+  emailedTo: string | null
+  mailFailed: boolean
+}
+export interface UserWithLink {
   user: User
-  temporaryPassword: string
+  link: LinkDelivery
+}
+export interface Settings {
+  mail: boolean
 }
 
 export class ApiError extends Error {
