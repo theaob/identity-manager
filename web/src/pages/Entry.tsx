@@ -20,7 +20,7 @@ export function EntryLayout({ title, children }: { title: string; children: Reac
       <Paper variant="outlined" sx={{ width: '100%', maxWidth: 420, p: { xs: 2.5, sm: 4 } }}>
         <Stack sx={{ gap: 2.5 }}>
           <div>
-            <Muted>Identity manager</Muted>
+            <Muted>Identity Manager</Muted>
             <Typography variant="h1">{title}</Typography>
           </div>
           {children}

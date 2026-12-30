@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "idm"
-version = "0.1.1"
+version = "0.1.2"
 
 kotlin {
     jvmToolchain(21)

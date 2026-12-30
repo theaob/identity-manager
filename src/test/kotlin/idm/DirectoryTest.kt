@@ -137,6 +137,22 @@ class DirectoryTest : AppTest() {
     }
 
     @Test
+    fun `a group can be created inside others`() {
+        val (first, second) = listOf("Offices", "Sites").map { owner.post("/api/groups", mapOf("name" to it)).text("id") }
+        val created = owner.post("/api/groups", mapOf("name" to "Izmir", "parentIds" to listOf(second, first)))
+        assertThat(created.status).isEqualTo(201)
+        assertThat(created["parents"].toList().map { it.get("name").asString() }).containsExactly("Offices", "Sites")
+        assertThat(owner.get("/api/groups/$first").text("children.0.name")).isEqualTo("Izmir")
+        val event = owner.get("/api/audit?target=$first")
+        assertThat(event.text("items.0.action")).isEqualTo("group.group_added")
+        assertThat(event.text("items.0.details.group")).isEqualTo("Izmir")
+
+        val missing = mapOf("name" to "Ankara", "parentIds" to listOf(first, "00000000-0000-0000-0000-000000000000"))
+        assertThat(owner.post("/api/groups", missing).status).isEqualTo(404)
+        assertThat(owner.get("/api/groups?q=Ankara").body!!.size()).describedAs("nothing is left behind").isZero()
+    }
+
+    @Test
     fun `every change is audited and the log cannot be altered`() {
         val created = owner.post("/api/users", mapOf("username" to "audited", "email" to "audited@example.test", "displayName" to "Audited"))
         val id = created.text("user.id")

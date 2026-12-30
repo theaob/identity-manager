@@ -85,13 +85,7 @@ export function GroupsPage() {
         </TableContainer>
       )}
       {creating && (
-        <GroupDialog
-          title="New group"
-          confirm="Create group"
-          initial={{ name: '', description: '' }}
-          onClose={() => setCreating(false)}
-          save={async (form) => navigate(`/groups/${(await api<GroupSummary>('POST', '/groups', form)).id}`)}
-        />
+        <NewGroupDialog inside={[]} onClose={() => setCreating(false)} onCreated={(group) => navigate(`/groups/${group.id}`)} />
       )}
     </>
   )
@@ -198,7 +192,14 @@ function Inside({ parents }: { parents: GroupRef[] }) {
 }
 
 type GroupForm = { name: string; description: string }
-function GroupDialog(props: { title: string; confirm: string; initial: GroupForm; save: (form: GroupForm) => Promise<unknown>; onClose: () => void }) {
+function GroupDialog(props: {
+  title: string
+  confirm: string
+  initial: GroupForm
+  save: (form: GroupForm) => Promise<unknown>
+  onClose: () => void
+  children?: ReactNode
+}) {
   const [form, setForm] = useState(props.initial)
   const { busy, error, run } = useAction()
   return (
@@ -206,7 +207,47 @@ function GroupDialog(props: { title: string; confirm: string; initial: GroupForm
       <ErrorNotice error={error} />
       <Field label="Name" value={form.name} onChange={(name) => setForm({ ...form, name })} error={error?.fields.name} autoComplete="off" autoFocus />
       <Field label="Description (optional)" value={form.description} onChange={(description) => setForm({ ...form, description })} error={error?.fields.description} autoComplete="off" />
+      {props.children}
     </FormDialog>
+  )
+}
+
+function NewGroupDialog(props: { inside: GroupRef[]; onCreated: (group: GroupSummary) => unknown; onClose: () => void }) {
+  const [parents, setParents] = useState(props.inside)
+  return (
+    <GroupDialog
+      title="New group"
+      confirm="Create group"
+      initial={{ name: '', description: '' }}
+      onClose={props.onClose}
+      save={async (form) => props.onCreated(await api<GroupSummary>('POST', '/groups', { ...form, parentIds: parents.map((p) => p.id) }))}
+    >
+      <ParentsField value={parents} onChange={setParents} />
+    </GroupDialog>
+  )
+}
+
+/** Chooses the groups that a new group goes inside. */
+function ParentsField({ value, onChange }: { value: GroupRef[]; onChange: (value: GroupRef[]) => void }) {
+  const { data, error } = useLoad(() => api<GroupSummary[]>('GET', '/groups'), [])
+  return (
+    <>
+      <Autocomplete<GroupRef, true>
+        multiple
+        value={value}
+        onChange={(_, chosen) => onChange(chosen)}
+        options={data ?? []}
+        getOptionLabel={(group) => group.name}
+        getOptionKey={(group) => group.id}
+        isOptionEqualToValue={(a, b) => a.id === b.id}
+        filterSelectedOptions
+        loading={!data && !error}
+        noOptionsText="No other groups match."
+        size="small"
+        renderInput={(params) => <TextField {...params} label="Inside (optional)" helperText="Its users also count as members of these groups. Leave this empty for a top-level group." />}
+      />
+      <ErrorNotice error={error} />
+    </>
   )
 }
 
@@ -216,7 +257,7 @@ export function GroupPage() {
   const navigate = useNavigate()
   const showMessage = useMessage()
   const { data, error, reload } = useLoad(() => api<GroupDetail>('GET', `/groups/${id}`), [id])
-  const [dialog, setDialog] = useState<'edit' | 'delete' | null>(null)
+  const [dialog, setDialog] = useState<'edit' | 'delete' | 'new' | null>(null)
   const removal = useAction()
   useTitle(data?.group.name ?? 'Group')
   const back = (
@@ -297,6 +338,11 @@ export function GroupPage() {
               onPick={(childId) => change('PUT', `groups/${childId}`)}
             />
           )}
+          {editable && (
+            <Button startIcon={<AddIcon />} onClick={() => setDialog('new')} sx={{ justifySelf: 'start', alignSelf: 'start' }}>
+              New group
+            </Button>
+          )}
           <Muted>Users of these groups count as members of {group.name} too.</Muted>
           <List dense disablePadding>
             {children.map((child) => (
@@ -318,6 +364,17 @@ export function GroupPage() {
             await reload()
             setDialog(null)
             showMessage('Group saved.')
+          }}
+        />
+      )}
+      {dialog === 'new' && (
+        <NewGroupDialog
+          inside={[group]}
+          onClose={() => setDialog(null)}
+          onCreated={async (created) => {
+            await reload()
+            setDialog(null)
+            showMessage(`${created.name} created.`)
           }}
         />
       )}

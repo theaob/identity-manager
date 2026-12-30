@@ -108,7 +108,7 @@ function Console() {
             </IconButton>
           )}
           <Typography component="p" sx={{ fontWeight: 700, fontSize: '1.0625rem', flexGrow: 1 }}>
-            Identity manager
+            Identity Manager
           </Typography>
           <AccountMenu />
         </Toolbar>
@@ -116,7 +116,7 @@ function Console() {
       {hasPages && (
         <>
           <Drawer variant="temporary" open={drawerOpen} onClose={() => setDrawerOpen(false)} slotProps={{ paper }} sx={{ display: { md: 'none' } }}>
-            <Toolbar sx={{ fontWeight: 700 }}>Identity manager</Toolbar>
+            <Toolbar sx={{ fontWeight: 700 }}>Identity Manager</Toolbar>
             {navigation}
           </Drawer>
           <Drawer variant="permanent" slotProps={{ paper }} sx={{ width: DRAWER_WIDTH, flexShrink: 0, display: { xs: 'none', md: 'block' }, '& .MuiDrawer-paper': { zIndex: 1 } }}>

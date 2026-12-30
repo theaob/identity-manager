@@ -27,6 +27,9 @@ import java.util.UUID
 
 data class GroupInput(val name: String, val description: String = "")
 
+/** [parentIds] are the groups to place the new one inside. None makes it a top-level group. */
+data class NewGroup(val name: String, val description: String = "", val parentIds: Set<UUID> = emptySet())
+
 /** [userCount] counts direct members only. [parents] are the groups that this one is directly inside. */
 data class GroupSummary(
     val id: UUID,
@@ -97,13 +100,17 @@ class Groups(private val db: JdbcClient, private val users: UserStore, private v
     }
 
     @Transactional
-    fun create(actor: Actor, input: GroupInput): GroupSummary {
+    fun create(actor: Actor, input: NewGroup): GroupSummary {
         actor.require(Permission.MANAGE_USERS)
-        val clean = clean(input)
+        val clean = clean(GroupInput(input.name, input.description))
+        val parents = input.parentIds.map(::find)
         val id = UUID.randomUUID()
         db.sql("insert into groups (id, name, description) values (:id, :name, :description)")
             .param("id", id).param("name", clean.name).param("description", clean.description).update()
         audit.record(actor, "group.created", AuditTarget("group", id, clean.name))
+        // No loop check: a new group contains nothing yet.
+        val group = find(id)
+        parents.forEach { nest(actor, it, group) }
         return find(id)
     }
 
@@ -170,9 +177,13 @@ class Groups(private val db: JdbcClient, private val users: UserStore, private v
             """,
         ).param("childId", childId).param("id", id).query(Boolean::class.java).single()
         if (loops) throw Conflict("group_loop", "${child.name} already contains ${group.name}, so it cannot be placed inside it.")
+        nest(actor, group, child)
+    }
+
+    private fun nest(actor: Actor, parent: GroupSummary, child: GroupSummary) {
         val added = db.sql("insert into group_children (parent_id, child_id) values (:id, :childId) on conflict do nothing")
-            .param("id", id).param("childId", childId).update()
-        if (added > 0) audit.record(actor, "group.group_added", group.target(), mapOf("group" to child.name, "groupId" to childId))
+            .param("id", parent.id).param("childId", child.id).update()
+        if (added > 0) audit.record(actor, "group.group_added", parent.target(), mapOf("group" to child.name, "groupId" to child.id))
     }
 
     @Transactional
@@ -233,7 +244,7 @@ class GroupController(private val groups: Groups) {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    fun create(@RequestBody input: GroupInput) = groups.create(Actor.current(), input)
+    fun create(@RequestBody input: NewGroup) = groups.create(Actor.current(), input)
 
     @GetMapping("/{id}")
     fun get(@PathVariable id: UUID) = groups.get(Actor.current(), id)

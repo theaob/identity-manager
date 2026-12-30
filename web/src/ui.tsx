@@ -81,7 +81,7 @@ export function useAction() {
 
 export function useTitle(title: string) {
   useEffect(() => {
-    document.title = `${title} · Identity manager`
+    document.title = `${title} · Identity Manager`
   }, [title])
 }
 

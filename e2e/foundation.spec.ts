@@ -107,6 +107,25 @@ test('an administrator installs the app and manages people in the browser', asyn
   await expect(names).toHaveText(['EngineeringInside All staff, On call'])
   await shot(page, 'groups-search')
 
+  // Create a group inside others: from the list, and from the parent's own page
+  await page.getByRole('button', { name: 'New group' }).click()
+  await page.getByLabel('Name', { exact: true }).fill('Mobile team')
+  await page.getByLabel('Inside (optional)').fill('eng')
+  await page.getByRole('option', { name: 'Engineering' }).click()
+  await page.getByLabel('Inside (optional)').fill('on c')
+  await page.getByRole('option', { name: 'On call' }).click()
+  await shot(page, 'group-new')
+  await page.getByRole('button', { name: 'Create group' }).click()
+  await expect(page.getByRole('heading', { name: 'Mobile team', level: 1 })).toBeVisible()
+  await expect(page.getByText('Inside Engineering, On call')).toBeVisible()
+  await page.getByRole('button', { name: 'New group' }).click()
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Mobile team' })).toBeVisible()
+  await page.getByLabel('Name', { exact: true }).fill('Android team')
+  await page.getByRole('button', { name: 'Create group' }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.getByRole('link', { name: 'Android team' })).toBeVisible()
+  await shot(page, 'group-children')
+
   // Give a role; the group list shows the inherited membership
   await page.goto(ayseUrl)
   await expect(page.getByRole('listitem').filter({ hasText: 'Engineering through another group' })).toBeVisible()
