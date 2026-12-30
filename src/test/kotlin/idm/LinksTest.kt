@@ -68,6 +68,43 @@ class LinksTest : AppTest() {
     }
 
     @Test
+    fun `two links and an administrator at the same moment do not get in each other's way`() {
+        val pool = Executors.newFixedThreadPool(3)
+        try {
+            repeat(5) {
+                val person = person()
+                val token = linkFor(person.id)
+                // A reset replaces earlier links, so put a second one in place directly.
+                db.sql("insert into account_links (token_hash, user_id, purpose, expires_at) values (encode(sha256('second'::bytea), 'hex'), :id::uuid, 'RESET', now() + interval '1 hour')")
+                    .param("id", person.id).update()
+                val replies = pool.invokeAll(
+                    listOf(
+                        Callable { choose(token, "first parallel secret").status },
+                        Callable { choose("second", "second parallel secret").status },
+                        Callable { owner.post("/api/users/${person.id}/disable").status },
+                    ),
+                ).map { it.get() }
+                assertThat(replies.take(2)).allMatch { it == 200 || it == 410 }
+                assertThat(replies.count { it == 200 }).isLessThanOrEqualTo(2)
+                assertThat(replies[2]).isEqualTo(200)
+            }
+        } finally {
+            pool.shutdown()
+        }
+    }
+
+    @Test
+    fun `a user administrator cannot keep a link into an account that becomes an administrator`() {
+        val helper = person("USER_ADMIN").browser
+        val id = helper.post("/api/users", mapOf("username" to "secondowner", "email" to "so@example.test", "displayName" to "Second")).text("user.id")
+        val token = helper.post("/api/users/$id/reset-password", mapOf("email" to false)).text("link.token")
+        owner.put("/api/users/$id/roles", mapOf("roles" to listOf("OWNER")))
+        assertThat(choose(token).status).isEqualTo(410)
+        assertThat(helper.post("/api/users/$id/reset-password").status).isEqualTo(403)
+        owner.put("/api/users/$id/roles", mapOf("roles" to emptyList<String>()))
+    }
+
+    @Test
     fun `links stop working when they expire, are replaced, or the account changes`() {
         val person = person()
         val first = linkFor(person.id)

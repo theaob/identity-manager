@@ -3,6 +3,8 @@ package idm
 import idm.auth.Totp
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.json.JsonMapper
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
@@ -146,6 +148,57 @@ class SecondFactorTest : AppTest() {
         assertThat(usePasskey(person.browser, foreign, "/api/me/confirm/passkey").text("code")).isEqualTo("other_account")
         assertThat(usePasskey(person.browser, device, "/api/me/confirm/passkey").status).isEqualTo(204)
         assertThat(attempts[1]().status).isEqualTo(200)
+    }
+
+    @Test
+    fun `a sign-in question cannot be used to add a passkey`() {
+        val person = person("AUDITOR")
+        forgetProof(person)
+        val device = Authenticator()
+        val question = person.browser.post("/api/session/passkey/options").body!!
+        val registration = JsonMapper().valueToTree<JsonNode>(mapOf("challenge" to question.get("challenge").asString(), "user" to mapOf("id" to "AAAA")))
+        val reply = person.browser.post("/api/me/passkeys", mapOf("name" to "Thief", "credential" to device.register(registration)))
+        assertThat(reply.text("code")).isEqualTo("start_again")
+        assertThat(person.browser.get("/api/me/security")["passkeys"].size()).isZero()
+    }
+
+    @Test
+    fun `a change under way cannot undo a reset by an administrator`() {
+        val person = person()
+        val newPassword = "a thief's new secret"
+        repeat(10) { round ->
+            val browser = browser()
+            val current = "current secret $round"
+            browser.post("/api/links/password", mapOf("token" to linkFor(person.id), "password" to current))
+            val pool = Executors.newFixedThreadPool(2)
+            try {
+                val change = pool.submit(Callable { browser.post("/api/me/password", mapOf("currentPassword" to current, "newPassword" to newPassword)).status })
+                Thread.sleep(8L * round)
+                val token = linkFor(person.id)
+                assertThat(change.get()).isIn(200, 401, 422)
+                assertThat(browser().signIn(person.username, newPassword).status).describedAs("round $round").isIn(401, 429)
+                assertThat(browser.get("/api/session")["user"].isNull).describedAs("round $round").isTrue()
+                assertThat(browser().post("/api/links/check", mapOf("token" to token)).status).describedAs("round $round").isEqualTo(200)
+            } finally {
+                pool.shutdown()
+            }
+            db.sql("delete from sign_in_throttle").update()
+        }
+    }
+
+    @Test
+    fun `new recovery codes end other sessions, and a lost key is explained`() {
+        val person = person("AUDITOR")
+        val elsewhere = passwordStep(person).also { enterCode(it, person.username, person.appSecret!!) }
+        assertThat(elsewhere.get("/api/users").status).isEqualTo(200)
+        val codes = person.browser.post("/api/me/recovery-codes")["recoveryCodes"].toList().map { it.asString() }
+        assertThat(elsewhere.get("/api/users").status).isEqualTo(401)
+        assertThat(person.browser.get("/api/users").status).isEqualTo(200)
+
+        db.sql("update authenticator_apps set secret = (select secret from authenticator_apps where user_id <> :id::uuid limit 1) where user_id = :id::uuid").param("id", person.id).update()
+        val browser = passwordStep(person)
+        assertThat(enter(browser, "123456").text("code")).isEqualTo("app_key_lost")
+        assertThat(enter(browser, codes[0]).status).isEqualTo(200)
     }
 
     @Test

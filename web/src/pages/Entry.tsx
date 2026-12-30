@@ -11,7 +11,7 @@ import { api, type CurrentUser, type FactorAdded, type LinkPurpose, type Session
 import { Brand } from '../Brand'
 import { createPasskey, getPasskey, passkeysWork } from '../passkeys'
 import { deviceName, ErrorNotice, Field, Form, Loading, Muted, PasswordField, useAction, useLoad, useTitle } from '../ui'
-import { CodesText } from './Security'
+import { CodesText, type Guard } from './Security'
 
 type Done = (view: SessionView) => void
 const PASSWORD_HINT = 'At least 12 characters. A few unrelated words work well.'
@@ -255,7 +255,7 @@ export function NewPasswordPage({ user, onDone, onSignOut }: { user: CurrentUser
   )
 }
 
-export function PasswordForm({ currentLabel, onDone }: { currentLabel?: string; onDone: Done }) {
+export function PasswordForm({ currentLabel, guard = (action) => action(), onDone }: { currentLabel?: string; guard?: Guard; onDone: Done }) {
   const [currentPassword, setCurrent] = useState('')
   const [newPassword, setNew] = useState('')
   const [repeated, setRepeated] = useState('')
@@ -264,7 +264,7 @@ export function PasswordForm({ currentLabel, onDone }: { currentLabel?: string; 
   const submit = async () => {
     setMismatch(newPassword !== repeated)
     if (newPassword !== repeated) return
-    const saved = await run(async () => onDone(await api<SessionView>('POST', '/me/password', { currentPassword, newPassword })))
+    const saved = await run(async () => onDone(await guard(() => api<SessionView>('POST', '/me/password', { currentPassword, newPassword }))))
     if (saved) [setCurrent, setNew, setRepeated].forEach((clear) => clear(''))
   }
   return (

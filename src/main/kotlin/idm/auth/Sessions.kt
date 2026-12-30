@@ -83,6 +83,14 @@ class BrowserSessions {
         contexts.saveContext(context, request, response)
     }
 
+    /** Replaces the current session after a change that ended all of them. It does not count as a new proof. */
+    fun renew(account: Account, request: HttpServletRequest, response: HttpServletResponse): SessionView {
+        val provedAt = request.session.getAttribute(PROVED_AT)
+        start(account, request, response)
+        request.session.setAttribute(PROVED_AT, provedAt)
+        return SessionView(account.toCurrentUser())
+    }
+
     /** Remembers that the password was right, until the second factor follows. This is not a signed-in session. */
     fun hold(account: Account, request: HttpServletRequest) {
         end(request)
@@ -147,7 +155,7 @@ class ActorFilter(
             if (account == null || expired || account.status != AccountStatus.ACTIVE || account.authVersion != principal.authVersion) {
                 sessions.end(request)
             } else {
-                val actor = Actor(account.id, account.username, account.roles, account.mustChangePassword, request.remoteAddr)
+                val actor = Actor(account.id, account.username, account.roles, account.mustChangePassword, request.remoteAddr, account.authVersion)
                 val context = SecurityContextHolder.createEmptyContext()
                 context.authentication = UsernamePasswordAuthenticationToken.authenticated(actor, null, emptyList())
                 SecurityContextHolder.setContext(context)
@@ -223,7 +231,7 @@ class SignIn(
 
     fun completed(account: Account, ip: String, method: String) {
         users.recordSignIn(account.id)
-        val actor = Actor(account.id, account.username, account.roles, account.mustChangePassword, ip)
+        val actor = Actor(account.id, account.username, account.roles, account.mustChangePassword, ip, account.authVersion)
         audit.record(actor, "session.sign_in", account.auditTarget(), mapOf("method" to method))
     }
 
@@ -251,11 +259,11 @@ class SignIn(
             }
             throttle.succeeded(account.username, ip)
         }
-        transaction.executeWithoutResult {
-            passwords.set(account, request.newPassword, temporary = false)
+        return transaction.execute {
+            passwords.set(users.lockOwn(actor), request.newPassword, temporary = false)
             audit.record(actor, "user.password_changed", account.auditTarget())
-        }
-        return users.find(account.id)!!
+            users.find(account.id)!!
+        }!!
     }
 
     companion object {
@@ -351,8 +359,6 @@ class SessionController(
     fun changePassword(@RequestBody body: ChangePasswordRequest, request: HttpServletRequest, response: HttpServletResponse): SessionView {
         if (users.find(Actor.current().id)!!.passwordHash == null) sessions.requireRecentProof(request)
         val account = signIn.changePassword(Actor.current(), body, request.remoteAddr)
-        // The change ended every session, including this one, so start a new one here.
-        sessions.start(account, request, response)
-        return SessionView(account.toCurrentUser())
+        return sessions.renew(account, request, response)
     }
 }

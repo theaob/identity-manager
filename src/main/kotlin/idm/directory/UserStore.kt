@@ -1,6 +1,10 @@
 package idm.directory
 
+import idm.auth.Actor
 import idm.auth.Role
+import idm.common.ApiException
+import idm.common.ErrorBody
+import org.springframework.http.HttpStatus
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
 import java.sql.ResultSet
@@ -49,6 +53,14 @@ class UserStore(private val db: JdbcClient) {
         db.sql("select 1 from users where id = :id for update").param("id", id).query { _, _ -> 1 }.optional()
         return find(id)
     }
+
+    /**
+     * Locks the actor's own account for a change they make themselves. The request is refused if the account was
+     * disabled or reset since it began, because it must not undo that.
+     */
+    fun lockOwn(actor: Actor): Account =
+        findForUpdate(actor.id)?.takeIf { it.status == AccountStatus.ACTIVE && it.authVersion == actor.authVersion }
+            ?: throw ApiException(HttpStatus.UNAUTHORIZED, ErrorBody("signed_out", "Sign in to continue."))
 
     fun findByLogin(login: String): Account? =
         db.sql("$SELECT where lower(u.username) = lower(:login) or lower(u.email) = lower(:login)")

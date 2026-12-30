@@ -1,7 +1,12 @@
 # Runs the identity manager and its database on one machine. See README.md.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "5" }
+
 services:
   db:
     image: postgres:18-alpine
+    logging: *logging
     restart: unless-stopped
     environment:
       POSTGRES_DB: idm
@@ -18,6 +23,7 @@ services:
   app:
     # Downloaded from GitHub. compose.build.yaml builds it from the source code instead.
     image: ghcr.io/theaob/identity-manager:${IDM_VERSION:-latest}
+    logging: *logging
     restart: unless-stopped
     depends_on:
       db:

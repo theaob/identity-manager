@@ -33,6 +33,7 @@ data class Actor(
     val roles: Set<Role>,
     val mustChangePassword: Boolean,
     val ip: String?,
+    val authVersion: Int,
 ) {
     fun can(permission: Permission) = roles.any { it in permission.roles }
 

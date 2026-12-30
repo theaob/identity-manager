@@ -157,6 +157,8 @@ class Users(
         if (account.roles == roles) return account.toView()
         if (Role.OWNER in account.roles && Role.OWNER !in roles) keepOneOwner(id)
         store.setRoles(id, roles)
+        // A user administrator may have made the open links. They must not lead into an administrator's account.
+        if (account.roles.isEmpty()) linkStore.deleteAll(id)
         audit.record(
             actor, "user.roles_changed", account.auditTarget(),
             mapOf("roles" to listOf(account.roles.sorted().map { it.name }, roles.sorted().map { it.name })),

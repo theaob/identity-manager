@@ -389,6 +389,7 @@ function RolesSection({ user, editable, onSaved }: { user: User; editable: boole
           />
         ))}
       </Stack>
+      {user.waiting && user.roles.length === 0 && dirty && <Alert severity="info">The first role cancels the open link of this person. Create a new one afterwards.</Alert>}
       <ErrorNotice error={error} />
       <Button variant="contained" disabled={!dirty} loading={busy} onClick={save} sx={{ alignSelf: 'start' }}>
         Save roles

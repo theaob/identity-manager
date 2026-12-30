@@ -61,7 +61,7 @@ class Passkeys(
         (origin.startsWith("https://") && !serverName.startsWith("[") && !serverName.matches(Regex("[0-9.]+")))
 
     fun creationOptions(account: Account, request: HttpServletRequest): Map<String, Any> = mapOf(
-        "challenge" to newChallenge(request),
+        "challenge" to newChallenge(request, toAdd(account)),
         "rp" to mapOf("id" to serverName, "name" to "Identity Manager"),
         "user" to mapOf("id" to encode(userHandle(account.id)), "name" to account.username, "displayName" to account.displayName),
         "pubKeyCredParams" to ALGORITHMS.map { mapOf("type" to "public-key", "alg" to it.value) },
@@ -74,26 +74,27 @@ class Passkeys(
 
     /** The same for everyone, because the person has not said who they are yet. */
     fun requestOptions(request: HttpServletRequest): Map<String, Any> = mapOf(
-        "challenge" to newChallenge(request),
+        "challenge" to newChallenge(request, TO_SIGN_IN),
         "rpId" to serverName,
         "userVerification" to "required",
         "timeout" to CHALLENGE_SECONDS * 1000,
     )
 
     @Transactional
-    fun add(actor: Actor, body: NewPasskeyRequest, request: HttpServletRequest): List<String>? {
-        val account = users.findForUpdate(actor.id)!!
+    fun add(actor: Actor, body: NewPasskeyRequest, request: HttpServletRequest): Changed {
+        val account = users.lockOwn(actor)
         return store(account, body, request).also { audit.record(actor, "user.passkey_added", account.auditTarget(), mapOf("passkey" to body.name.trim())) }
     }
 
     /** Call this inside a transaction, with the account locked. Returns recovery codes with the first second factor. */
-    fun store(account: Account, body: NewPasskeyRequest, request: HttpServletRequest): List<String>? {
+    fun store(account: Account, body: NewPasskeyRequest, request: HttpServletRequest): Changed {
         val name = body.name.trim()
         if (name.isEmpty() || name.length > 100) throw Invalid(mapOf("name" to "Enter a name of up to 100 characters."))
+        val server = server(request, toAdd(account))
         val data = verified {
             webAuthn.verifyRegistrationResponseJSON(
                 body.credential.toString(),
-                RegistrationParameters(server(request), ALGORITHMS.map { PublicKeyCredentialParameters(PublicKeyCredentialType.PUBLIC_KEY, it) }, true),
+                RegistrationParameters(server, ALGORITHMS.map { PublicKeyCredentialParameters(PublicKeyCredentialType.PUBLIC_KEY, it) }, true),
             )
         } ?: throw Conflict("passkey_failed", "The passkey could not be added. Try again.")
         val device = data.attestationObject!!.authenticatorData
@@ -111,19 +112,19 @@ class Passkeys(
     }
 
     @Transactional
-    fun remove(actor: Actor, id: UUID) {
-        val account = users.findForUpdate(actor.id)!!
+    fun remove(actor: Actor, id: UUID): Changed {
+        val account = users.lockOwn(actor)
         val name = db.sql("delete from passkeys where id = :id and user_id = :userId returning name")
             .param("id", id).param("userId", account.id).query(String::class.java).optional().orElseThrow { NotFound("The passkey") }
         audit.record(actor, "user.passkey_removed", account.auditTarget(), mapOf("passkey" to name))
-        factors.removed(account)
+        return factors.removed(account)
     }
 
     /** Finds out who the passkey belongs to and checks its signature. */
     @Transactional
     fun signIn(credential: JsonNode, request: HttpServletRequest): Account {
         val answer = verified { webAuthn.parseAuthenticationResponseJSON(credential.toString()) } ?: throw refused()
-        val server = server(request)
+        val server = server(request, TO_SIGN_IN)
         val stored = db.sql("select * from passkeys where credential_id = :id for update").param("id", answer.credentialId)
             .query { rs, _ ->
                 rs.getObject("user_id", UUID::class.java) to CredentialRecordImpl(
@@ -145,7 +146,8 @@ class Passkeys(
         check()
     } catch (e: RuntimeException) {
         // The library reports broken rules, and answers it cannot read, with many kinds of exceptions.
-        null.also { log.warn("A passkey was refused: {}", e.toString()) }
+        // Their messages repeat what the browser sent, so they stay out of the log.
+        null.also { log.warn("A passkey was refused: {}", e.javaClass.simpleName) }
     }
 
     private fun refused() = ApiException(
@@ -153,26 +155,31 @@ class Passkeys(
         ErrorBody("passkey_refused", "This passkey does not work here. Sign in another way."),
     )
 
-    private fun newChallenge(request: HttpServletRequest): String {
+    /** [purpose] keeps an answer to one question from being used for another, such as adding a passkey without a recent proof. */
+    private fun newChallenge(request: HttpServletRequest, purpose: String): String {
         if (!available) throw Conflict("passkeys_off", "Passkeys need HTTPS and a server name.")
         val isNew = request.getSession(false) == null
         val session = request.getSession(true)
         if (isNew) session.maxInactiveInterval = CHALLENGE_SECONDS
         val challenge = encode(ByteArray(32).also(random::nextBytes))
         session.setAttribute(CHALLENGE, challenge)
+        session.setAttribute(CHALLENGE_PURPOSE, purpose)
         session.setAttribute(CHALLENGE_AT, System.currentTimeMillis())
         return challenge
     }
 
     /** Each challenge is good for one answer. */
-    private fun server(request: HttpServletRequest): ServerProperty {
+    private fun server(request: HttpServletRequest, purpose: String): ServerProperty {
         val session = request.getSession(false)
         val challenge = session?.getAttribute(CHALLENGE) as? String
         val at = session?.getAttribute(CHALLENGE_AT) as? Long ?: 0
         session?.removeAttribute(CHALLENGE)
-        if (challenge == null || System.currentTimeMillis() - at > CHALLENGE_SECONDS * 1000L) throw Conflict("start_again", "This took too long. Start again.")
+        val fits = session?.getAttribute(CHALLENGE_PURPOSE) == purpose
+        if (challenge == null || !fits || System.currentTimeMillis() - at > CHALLENGE_SECONDS * 1000L) throw Conflict("start_again", "This took too long. Start again.")
         return ServerProperty.builder().origin(Origin(origin)).rpId(serverName).challenge(DefaultChallenge(Base64.getUrlDecoder().decode(challenge))).build()
     }
+
+    private fun toAdd(account: Account) = "add ${account.id}"
 
     /** Devices keep this next to the passkey. It says nothing about the person. */
     private fun userHandle(id: UUID): ByteArray =
@@ -184,6 +191,8 @@ class Passkeys(
         val random = SecureRandom()
         val ALGORITHMS = listOf(COSEAlgorithmIdentifier.ES256, COSEAlgorithmIdentifier.EdDSA, COSEAlgorithmIdentifier.RS256)
         const val CHALLENGE = "passkeyChallenge"
+        const val CHALLENGE_PURPOSE = "passkeyChallengePurpose"
+        const val TO_SIGN_IN = "sign in"
         const val CHALLENGE_AT = "passkeyChallengeAt"
         const val CHALLENGE_SECONDS = 300
     }

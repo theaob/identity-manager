@@ -60,9 +60,9 @@ class LinkStore(private val db: JdbcClient) {
         return IssuedLink(token, purpose, expiresAt)
     }
 
-    /** Finds a link that still works, and locks it until the transaction ends so that it cannot be used twice. */
-    fun findForUpdate(token: String): Pair<UUID, LinkPurpose>? =
-        db.sql("select user_id, purpose from account_links where token_hash = :hash and expires_at > now() for update")
+    /** Finds a link that still works. */
+    fun find(token: String): Pair<UUID, LinkPurpose>? =
+        db.sql("select user_id, purpose from account_links where token_hash = :hash and expires_at > now()")
             .param("hash", hash(token))
             .query { rs, _ -> rs.getObject("user_id", UUID::class.java) to LinkPurpose.valueOf(rs.getString("purpose")) }
             .optional().orElse(null)
@@ -152,15 +152,13 @@ class AccountLinks(
 
     private fun sendReset(login: String, ip: String) {
         try {
-            val account = users.findByLogin(login)?.takeIf { it.status == AccountStatus.ACTIVE }
-            val link = account?.let { found ->
-                transaction.execute {
-                    users.findForUpdate(found.id)
-                    // Nobody should be able to fill someone else's mailbox.
-                    if (links.countRecent(found.id, LinkPurpose.RESET) >= RESETS_PER_HOUR) null
-                    else links.issue(found.id, LinkPurpose.RESET, EMAILED_RESET_LIFETIME)
-                }
-            }
+            val (account, link) = transaction.execute {
+                // Read under the lock, so that the link never goes to an address that was just replaced.
+                val account = users.findByLogin(login)?.let { users.findForUpdate(it.id) }?.takeIf { it.status == AccountStatus.ACTIVE }
+                // Nobody should be able to fill someone else's mailbox.
+                val tooMany = account != null && links.countRecent(account.id, LinkPurpose.RESET) >= RESETS_PER_HOUR
+                account to if (account == null || tooMany) null else links.issue(account.id, LinkPurpose.RESET, EMAILED_RESET_LIFETIME)
+            }!!
             val problem = when {
                 account == null -> "no_active_account"
                 link == null -> "too_many_requests"
@@ -215,7 +213,7 @@ class AccountLinks(
     fun choosePasskey(body: LinkPasskeyRequest, request: HttpServletRequest): Pair<Account, List<String>?> = transaction.execute {
         val (found, purpose) = findForPasskey(body.token)
         if (purpose == LinkPurpose.RECOVERY) factors.removeAll(found.id)
-        val codes = passkeys.store(users.find(found.id)!!, NewPasskeyRequest(body.name, body.credential), request)
+        val codes = passkeys.store(users.find(found.id)!!, NewPasskeyRequest(body.name, body.credential), request).recoveryCodes
         // An old or temporary password must not keep working next to the passkey.
         passwords.clear(found)
         audit.recordAnonymous("user.passkey_chosen", true, request.remoteAddr, found.auditTarget(), mapOf("purpose" to purpose.name))
@@ -227,8 +225,10 @@ class AccountLinks(
     }
 
     private fun find(token: String): Pair<Account, LinkPurpose> {
-        val (userId, purpose) = links.findForUpdate(token) ?: throw unusable()
+        val (userId, _) = links.find(token) ?: throw unusable()
+        // Everything that uses up links locks the account first. The link may be gone once this lock is free.
         val account = users.findForUpdate(userId)?.takeIf { it.status == AccountStatus.ACTIVE } ?: throw unusable()
+        val (_, purpose) = links.find(token) ?: throw unusable()
         return account to purpose
     }
 

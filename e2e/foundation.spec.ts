@@ -84,7 +84,7 @@ test('an administrator installs the app and manages people in the browser', asyn
   await page.getByLabel('Username').fill('ayse')
   await page.getByLabel('Email address').fill('ayse@example.test')
   await page.getByRole('button', { name: 'Create user' }).click()
-  const invitation = await page.getByRole('dialog').locator('code').innerText()
+  let invitation = await page.getByRole('dialog').locator('code').innerText()
   await shot(page, 'invitation')
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByRole('heading', { name: 'Ayşe Kaya' })).toBeVisible()
@@ -171,6 +171,12 @@ test('an administrator installs the app and manages people in the browser', asyn
   await expect(page.getByRole('cell', { name: 'none → Auditor' })).toBeVisible()
   await expect(page.getByText('Roles saved.')).toBeVisible()
   await shot(page, 'user')
+
+  // The first role cancelled the invitation, so she needs a new one
+  await page.getByRole('button', { name: 'New invitation' }).click()
+  await page.getByRole('button', { name: 'Create invitation' }).click()
+  invitation = await page.getByRole('dialog', { name: 'Invitation for Ayşe Kaya' }).locator('code').innerText()
+  await page.getByRole('button', { name: 'Done' }).click()
 
   // The new person opens the invitation and chooses a password
   const context = await browser.newContext({ viewport: { width: 390, height: 780 }, colorScheme: 'dark' })

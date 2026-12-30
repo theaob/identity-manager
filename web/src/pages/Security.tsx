@@ -127,7 +127,7 @@ export function CodesText({ codes }: { codes: string[] }) {
   return (
     <>
       <Typography variant="body2">
-        If you lose your phone or passkey, one of these codes lets you in instead. Each works once. Print them or keep them in a password manager. They are not shown again.
+        If you lose your phone or passkey, sign in with your password and one of these codes instead. If you have no password, get a password link first. Each code works once. Print them or keep them in a password manager. They are not shown again.
       </Typography>
       <CopyBox text={codes.join('\n')} />
     </>
@@ -154,10 +154,12 @@ function CodesDialog({ codes, onClose }: { codes: string[]; onClose: () => void 
   )
 }
 
+export type Guard = <T>(action: () => Promise<T>) => Promise<T>
+
 /** Runs actions the server only allows shortly after someone proved who they are. If needed, it asks and then tries again. */
-function useProof(security?: Security): [<T>(action: () => Promise<T>) => Promise<T>, ReactNode] {
+export function useProof(security?: Security): [Guard, ReactNode] {
   const [waiting, setWaiting] = useState<{ resolve: () => void; reject: (e: ApiError) => void }>()
-  const guard = async <T,>(action: () => Promise<T>) => {
+  const guard: Guard = async (action) => {
     try {
       return await action()
     } catch (e) {
@@ -285,8 +287,7 @@ export function SecondFactorSection({ security, reload }: { security: Security; 
             sx={{ alignSelf: 'start' }}
             onClick={() =>
               run(async () => {
-                setCodes((await guard(() => api<{ recoveryCodes: string[] }>('POST', '/me/recovery-codes'))).recoveryCodes)
-                await reload()
+                await added(await guard(() => api<FactorAdded>('POST', '/me/recovery-codes')), 'The earlier codes stopped working. You are signed out everywhere else.')
               })
             }
           >

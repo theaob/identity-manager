@@ -10,7 +10,7 @@ import { api, type MySession } from '../api'
 import { useSession } from '../App'
 import { Columns, deviceName, ErrorNotice, Facts, formatTime, Loading, Muted, PageTitle, roleName, Section, useAction, useLoad, useMessage, useTitle } from '../ui'
 import { PasswordForm } from './Entry'
-import { SecondFactorSection, useSecurity } from './Security'
+import { SecondFactorSection, useProof, useSecurity } from './Security'
 
 export function AccountPage() {
   useTitle('My account')
@@ -19,6 +19,7 @@ export function AccountPage() {
   const { data: security, error, reload } = useSecurity()
   // Changes to passwords and second factors end the other sessions, so the list has to load again.
   const [changes, setChanges] = useState(0)
+  const [guard, proof] = useProof(security)
   const changed = async () => {
     setChanges((n) => n + 1)
     await reload()
@@ -47,6 +48,7 @@ export function AccountPage() {
           <Section title="Password">
             {!security.hasPassword && <Muted>You sign in with a passkey only. You can add a password as another way.</Muted>}
             <PasswordForm
+              guard={guard}
               currentLabel={security.hasPassword ? 'Current password' : undefined}
               onDone={() => {
                 showMessage('Your password is changed. You are signed out everywhere else.')
@@ -55,6 +57,7 @@ export function AccountPage() {
             />
           </Section>
         )}
+        {proof}
         {security && <SecondFactorSection security={security} reload={changed} />}
       </Columns>
     </>
@@ -94,7 +97,7 @@ function SessionsSection() {
                   )
                 }
               >
-                <ListItemText primary={device} secondary={`${session.ip} · last used ${formatTime(session.lastUsedAt)}`} sx={{ pr: 6 }} />
+                <ListItemText primary={device} secondary={`${session.ip ? `${session.ip} · ` : ''}last used ${formatTime(session.lastUsedAt)}`} sx={{ pr: 6 }} />
               </ListItem>
             )
           })}

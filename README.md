@@ -36,7 +36,7 @@ You need Docker with Compose 2.24.4 or later. On Windows, run the commands below
 
 4. Open <http://localhost:8080> on the same machine, enter the code and create the first owner account. Then choose a second factor, which every administrator needs: a passkey or an authenticator app.
 
-**Create a second owner soon**, so that one can help the other. If no owner can sign in, see [Locked out](#locked-out).
+**Create a second owner soon**, so that one can help the other. Giving someone their first role cancels their open invitation, because another administrator may have made it, so create a new one afterwards. If no owner can sign in, see [Locked out](#locked-out).
 
 The other settings are described in [.env.example](.env.example). To build the image yourself instead of downloading it, clone this repository and start with `docker compose -f compose.yaml -f compose.build.yaml up -d --build`.
 
@@ -104,7 +104,7 @@ People can add passkeys and an authenticator app on the My account page. **Every
 
 - **Passkeys** replace the password: the device checks the person's fingerprint, face or PIN. They need HTTPS and a server name (not an IP address), or `localhost`.
 - **Authenticator apps** show a code to enter after the password.
-- **Recovery codes** come with the first second factor. Each lets the person in once, instead of the passkey or the app.
+- **Recovery codes** come with the first second factor. Each works once, after the password, instead of the passkey or the app. Someone without a password gets a password link first.
 
 Someone who has lost all of these asks an administrator, who opens their page and chooses "Remove second factor". Only an owner can do this for another administrator. A password link does not remove the second factor.
 

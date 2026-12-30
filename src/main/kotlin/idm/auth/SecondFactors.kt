@@ -9,6 +9,7 @@ import idm.directory.Account
 import idm.directory.UserStore
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
+import org.slf4j.LoggerFactory
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -38,7 +39,9 @@ data class NewPasskeyRequest(val name: String, val credential: JsonNode)
 
 /** [recoveryCodes] are only set for the first second factor, and are never shown again. */
 data class FactorAdded(val session: SessionView, val recoveryCodes: List<String>?)
-data class RecoveryCodes(val recoveryCodes: List<String>)
+
+/** The [account] as it is after a change. Its session has to be renewed with exactly this version. */
+data class Changed(val account: Account, val recoveryCodes: List<String>? = null)
 
 /**
  * Authenticator apps and recovery codes, and the rules that also hold for passkeys.
@@ -52,6 +55,8 @@ class SecondFactors(
     private val throttle: SignInThrottle,
     private val audit: Audit,
 ) {
+    private val log = LoggerFactory.getLogger(javaClass)
+
     fun view(userId: UUID): SecurityView = SecurityView(
         hasPassword = users.find(userId)!!.passwordHash != null,
         appAddedAt = db.sql("select created_at from authenticator_apps where user_id = :id").param("id", userId)
@@ -76,8 +81,8 @@ class SecondFactors(
     }
 
     @Transactional
-    fun addApp(actor: Actor, sealed: String, code: String): List<String>? {
-        val account = users.findForUpdate(actor.id)!!
+    fun addApp(actor: Actor, sealed: String, code: String): Changed {
+        val account = users.lockOwn(actor)
         val step = Totp.match(box.open(sealed, context(actor.id)), code.filterNot(Char::isWhitespace))
             ?: throw Invalid(mapOf("code" to "This code is not right. Enter the newest one, and check that the clock of your phone is correct."))
         db.sql(
@@ -91,26 +96,27 @@ class SecondFactors(
     }
 
     @Transactional
-    fun removeApp(actor: Actor) {
-        val account = users.findForUpdate(actor.id)!!
+    fun removeApp(actor: Actor): Changed {
+        val account = users.lockOwn(actor)
         if (db.sql("delete from authenticator_apps where user_id = :id").param("id", account.id).update() == 0) throw NotFound("The authenticator app")
         audit.record(actor, "user.app_removed", account.auditTarget())
-        removed(account)
+        return removed(account)
     }
 
     /** Call this after adding a factor to a locked account. Returns recovery codes with the first one. */
-    fun added(account: Account): List<String>? {
+    fun added(account: Account): Changed {
         endSessions(account.id)
-        return if (account.hasSecondFactor) null else newCodes(account.id)
+        return Changed(users.find(account.id)!!, if (account.hasSecondFactor) null else newCodes(account.id))
     }
 
     /** Call this after removing a factor from a locked account. It undoes the removal if the account still needs the factor. */
-    fun removed(before: Account) {
+    fun removed(before: Account): Changed {
         val account = users.find(before.id)!!
         if (!account.canSignIn) throw Conflict("password_needed", "Choose a password first. Otherwise you cannot sign in again.")
         if (account.mustAddSecondFactor) throw Conflict("second_factor_needed", "Administrators need a second factor. Add another one first.")
         if (!account.hasSecondFactor) db.sql("delete from recovery_codes where user_id = :id").param("id", account.id).update()
         endSessions(account.id)
+        return Changed(users.find(account.id)!!)
     }
 
     /** For someone who lost everything they had. */
@@ -122,11 +128,13 @@ class SecondFactors(
     }
 
     @Transactional
-    fun replaceCodes(actor: Actor): List<String> {
-        val account = users.findForUpdate(actor.id)!!
+    fun replaceCodes(actor: Actor): Changed {
+        val account = users.lockOwn(actor)
         if (!account.hasSecondFactor) throw Conflict("no_second_factor", "Add a second factor first.")
         audit.record(actor, "user.recovery_codes_replaced", account.auditTarget())
-        return newCodes(account.id)
+        // Whoever used an old code must not stay signed in.
+        endSessions(account.id)
+        return Changed(users.find(account.id)!!, newCodes(account.id))
     }
 
     /** Checks a code from the app, or a recovery code, which is then used up. Returns the way of signing in, or null. */
@@ -140,7 +148,13 @@ class SecondFactors(
 
     private fun useAppCode(userId: UUID, code: String): Boolean {
         val sealed = db.sql("select secret from authenticator_apps where user_id = :id").param("id", userId).query(String::class.java).optional().orElse(null) ?: return false
-        val step = Totp.match(box.open(sealed, context(userId)), code) ?: return false
+        val secret = try {
+            box.open(sealed, context(userId))
+        } catch (e: IllegalStateException) {
+            log.error("The key of an authenticator app cannot be used", e)
+            throw Conflict("app_key_lost", "The server cannot check codes from your app any more. Use a recovery code, or ask an administrator to remove your second factor.")
+        }
+        val step = Totp.match(secret, code) ?: return false
         return db.sql("update authenticator_apps set last_step = :step where user_id = :id and last_step < :step")
             .param("step", step).param("id", userId).update() == 1
     }
@@ -186,27 +200,29 @@ class SecurityController(
         sessions.requireRecentProof(request)
         val (setup, sealed) = factors.startApp(Actor.current())
         request.session.setAttribute(NEW_APP, sealed)
+        request.session.setAttribute(NEW_APP_AT, System.currentTimeMillis())
         return setup
     }
 
     @PostMapping("/app")
     fun addApp(@RequestBody body: CodeRequest, request: HttpServletRequest, response: HttpServletResponse): FactorAdded {
-        val sealed = request.session.getAttribute(NEW_APP) as? String ?: throw Conflict("start_again", "This took too long. Start again.")
-        val codes = factors.addApp(Actor.current(), sealed, body.code)
-        return FactorAdded(renew(request, response), codes)
+        // The proof was checked when the setup began, so the setup must not stay open for long.
+        val at = request.session.getAttribute(NEW_APP_AT) as? Long ?: 0
+        val sealed = (request.session.getAttribute(NEW_APP) as? String)?.takeIf { System.currentTimeMillis() - at < NEW_APP_SECONDS * 1000L }
+            ?: throw Conflict("start_again", "This took too long. Start again.")
+        return factors.addApp(Actor.current(), sealed, body.code).renewed(request, response)
     }
 
     @DeleteMapping("/app")
     fun removeApp(request: HttpServletRequest, response: HttpServletResponse): SessionView {
         sessions.requireRecentProof(request)
-        factors.removeApp(Actor.current())
-        return renew(request, response)
+        return factors.removeApp(Actor.current()).renewed(request, response).session
     }
 
     @PostMapping("/recovery-codes")
-    fun replaceCodes(request: HttpServletRequest): RecoveryCodes {
+    fun replaceCodes(request: HttpServletRequest, response: HttpServletResponse): FactorAdded {
         sessions.requireRecentProof(request)
-        return RecoveryCodes(factors.replaceCodes(Actor.current()))
+        return factors.replaceCodes(Actor.current()).renewed(request, response)
     }
 
     @PostMapping("/passkeys/options")
@@ -217,25 +233,22 @@ class SecurityController(
 
     @PostMapping("/passkeys")
     fun addPasskey(@RequestBody body: NewPasskeyRequest, request: HttpServletRequest, response: HttpServletResponse): FactorAdded {
-        val codes = passkeys.add(Actor.current(), body, request)
-        return FactorAdded(renew(request, response), codes)
+        return passkeys.add(Actor.current(), body, request).renewed(request, response)
     }
 
     @DeleteMapping("/passkeys/{id}")
     fun removePasskey(@PathVariable id: UUID, request: HttpServletRequest, response: HttpServletResponse): SessionView {
         sessions.requireRecentProof(request)
-        passkeys.remove(Actor.current(), id)
-        return renew(request, response)
+        return passkeys.remove(Actor.current(), id).renewed(request, response).session
     }
 
     /** The change ended every session, including this one, so start a new one here. */
-    private fun renew(request: HttpServletRequest, response: HttpServletResponse): SessionView {
-        val account = users.find(Actor.current().id)!!
-        sessions.start(account, request, response)
-        return SessionView(account.toCurrentUser())
-    }
+    private fun Changed.renewed(request: HttpServletRequest, response: HttpServletResponse) =
+        FactorAdded(sessions.renew(account, request, response), recoveryCodes)
 
     private companion object {
         const val NEW_APP = "newApp"
+        const val NEW_APP_AT = "newAppAt"
+        const val NEW_APP_SECONDS = 600
     }
 }
