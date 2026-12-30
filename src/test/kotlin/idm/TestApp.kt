@@ -26,7 +26,7 @@ class Database {
     fun postgres() = PostgreSQLContainer("postgres:18-alpine")
 }
 
-data class Reply(val status: Int, val body: JsonNode?, val headers: java.net.http.HttpHeaders) {
+data class Reply(val status: Int, val body: JsonNode?, val headers: java.net.http.HttpHeaders, val content: String) {
     operator fun get(path: String): JsonNode = body!!.at("/" + path.replace('.', '/'))
     fun text(path: String): String = this[path].asString()
 }
@@ -56,7 +56,7 @@ class Browser(private val base: String) {
         if (sendCsrf) cookie("XSRF-TOKEN")?.let { request.header("X-XSRF-TOKEN", it) }
         val response = http.send(request.build(), HttpResponse.BodyHandlers.ofString())
         val isJson = response.headers().firstValue("Content-Type").orElse("").contains("json")
-        return Reply(response.statusCode(), if (isJson && method != "HEAD") json.readTree(response.body()) else null, response.headers())
+        return Reply(response.statusCode(), if (isJson && method != "HEAD") json.readTree(response.body()) else null, response.headers(), response.body())
     }
 
     private companion object {

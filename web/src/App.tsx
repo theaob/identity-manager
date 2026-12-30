@@ -1,12 +1,34 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { Navigate, NavLink, Route, Routes, useNavigate } from 'react-router'
+import AccountCircleIcon from '@mui/icons-material/AccountCircle'
+import GroupsIcon from '@mui/icons-material/Groups'
+import HistoryIcon from '@mui/icons-material/History'
+import LogoutIcon from '@mui/icons-material/Logout'
+import MenuIcon from '@mui/icons-material/Menu'
+import PersonIcon from '@mui/icons-material/Person'
+import Alert from '@mui/material/Alert'
+import AppBar from '@mui/material/AppBar'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Divider from '@mui/material/Divider'
+import Drawer from '@mui/material/Drawer'
+import IconButton from '@mui/material/IconButton'
+import List from '@mui/material/List'
+import ListItem from '@mui/material/ListItem'
+import ListItemButton from '@mui/material/ListItemButton'
+import ListItemIcon from '@mui/material/ListItemIcon'
+import ListItemText from '@mui/material/ListItemText'
+import Menu from '@mui/material/Menu'
+import MenuItem from '@mui/material/MenuItem'
+import Toolbar from '@mui/material/Toolbar'
+import Typography from '@mui/material/Typography'
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { Link as RouterLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { api, ApiError, setSessionListener, type CurrentUser, type Permission } from './api'
 import { AccountPage } from './pages/Account'
 import { AuditLogPage } from './pages/Audit'
-import { NewPasswordPage, SetupPage, SignInPage } from './pages/Entry'
+import { EntryLayout, NewPasswordPage, SetupPage, SignInPage } from './pages/Entry'
 import { GroupPage, GroupsPage } from './pages/Groups'
 import { UserPage, UsersPage } from './pages/Users'
-import { Loading, Notice } from './ui'
+import { Loading } from './ui'
 
 interface Session {
   user: CurrentUser
@@ -43,10 +65,12 @@ export function App() {
       return <Loading />
     case 'failed':
       return (
-        <main className="entry">
-          <Notice>{state.error.message}</Notice>
-          <button onClick={() => void refresh()}>Try again</button>
-        </main>
+        <EntryLayout title="Not available">
+          <Alert severity="error">{state.error.message}</Alert>
+          <Button variant="contained" onClick={() => void refresh()}>
+            Try again
+          </Button>
+        </EntryLayout>
       )
     case 'setup':
       return <SetupPage onDone={enter} />
@@ -62,47 +86,133 @@ export function App() {
   }
 }
 
+const DRAWER_WIDTH = 232
+
 function Console() {
-  const { user, can, refresh } = useSession()
+  const { can } = useSession()
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const pages: [string, string, ReactNode][] = []
+  if (can('READ_DIRECTORY')) pages.push(['/users', 'Users', <PersonIcon />], ['/groups', 'Groups', <GroupsIcon />])
+  if (can('READ_AUDIT')) pages.push(['/audit', 'Audit log', <HistoryIcon />])
+  // People without a role only have their own account, which is in the menu at the top.
+  const hasPages = pages.length > 0
+  const navigation = <Navigation pages={pages} onChoose={() => setDrawerOpen(false)} />
+  const paper = { sx: { width: DRAWER_WIDTH, boxSizing: 'border-box' } }
+  return (
+    <Box sx={{ display: 'flex' }}>
+      <AppBar color="inherit" elevation={0} sx={{ zIndex: 'drawer', borderBottom: 1, borderColor: 'divider' }}>
+        <Toolbar sx={{ gap: 1 }}>
+          {hasPages && (
+            <IconButton edge="start" aria-label="Open navigation" onClick={() => setDrawerOpen(true)} sx={{ display: { md: 'none' } }}>
+              <MenuIcon />
+            </IconButton>
+          )}
+          <Typography component="p" sx={{ fontWeight: 700, fontSize: '1.0625rem', flexGrow: 1 }}>
+            Identity manager
+          </Typography>
+          <AccountMenu />
+        </Toolbar>
+      </AppBar>
+      {hasPages && (
+        <>
+          <Drawer variant="temporary" open={drawerOpen} onClose={() => setDrawerOpen(false)} slotProps={{ paper }} sx={{ display: { md: 'none' } }}>
+            <Toolbar sx={{ fontWeight: 700 }}>Identity manager</Toolbar>
+            {navigation}
+          </Drawer>
+          <Drawer variant="permanent" slotProps={{ paper }} sx={{ width: DRAWER_WIDTH, flexShrink: 0, display: { xs: 'none', md: 'block' }, '& .MuiDrawer-paper': { zIndex: 1 } }}>
+            <Toolbar />
+            {navigation}
+          </Drawer>
+        </>
+      )}
+      <Box component="main" sx={{ flexGrow: 1, minWidth: 0 }}>
+        <Toolbar />
+        <Box sx={{ maxWidth: 1240, p: { xs: 2, sm: 4 }, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2.5 }}>
+          <Pages />
+        </Box>
+      </Box>
+    </Box>
+  )
+}
+
+function Navigation({ pages, onChoose }: { pages: [string, string, ReactNode][]; onChoose: () => void }) {
+  const { pathname } = useLocation()
+  return (
+    <Box component="nav" aria-label="Main" sx={{ p: 1 }}>
+      <List disablePadding>
+        {pages.map(([path, name, icon]) => {
+          const selected = pathname.startsWith(path)
+          return (
+            <ListItem key={path} disablePadding sx={{ mb: 0.5 }}>
+              <ListItemButton component={RouterLink} to={path} selected={selected} aria-current={selected ? 'page' : undefined} onClick={onChoose} sx={{ borderRadius: 1 }}>
+                <ListItemIcon sx={{ color: selected ? 'primary.main' : undefined }}>{icon}</ListItemIcon>
+                <ListItemText primary={name} slotProps={{ primary: { sx: { fontWeight: selected ? 600 : 400 } } }} />
+              </ListItemButton>
+            </ListItem>
+          )
+        })}
+      </List>
+    </Box>
+  )
+}
+
+function AccountMenu() {
+  const { user, refresh } = useSession()
   const navigate = useNavigate()
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const signOut = async () => {
     await api('DELETE', '/session').catch(() => {})
     navigate('/')
     await refresh()
   }
-  const home = can('READ_DIRECTORY') ? '/users' : '/account'
   return (
-    <div className="console">
-      <header>
-        <p className="product">Identity manager</p>
-        <nav aria-label="Main">
-          {can('READ_DIRECTORY') && <NavLink to="/users">Users</NavLink>}
-          {can('READ_DIRECTORY') && <NavLink to="/groups">Groups</NavLink>}
-          {can('READ_AUDIT') && <NavLink to="/audit">Audit log</NavLink>}
-          <NavLink to="/account">My account</NavLink>
-        </nav>
-        <div className="who">
-          <span title={user.username}>{user.displayName}</span>
-          <button className="quiet" onClick={signOut}>
-            Sign out
-          </button>
-        </div>
-      </header>
-      <main>
-        <Routes>
-          {can('READ_DIRECTORY') && (
-            <>
-              <Route path="/users" element={<UsersPage />} />
-              <Route path="/users/:id" element={<UserPage />} />
-              <Route path="/groups" element={<GroupsPage />} />
-              <Route path="/groups/:id" element={<GroupPage />} />
-            </>
-          )}
-          {can('READ_AUDIT') && <Route path="/audit" element={<AuditLogPage />} />}
-          <Route path="/account" element={<AccountPage />} />
-          <Route path="*" element={<Navigate to={home} replace />} />
-        </Routes>
-      </main>
-    </div>
+    <>
+      <Button
+        color="inherit"
+        startIcon={<AccountCircleIcon />}
+        aria-haspopup="menu"
+        aria-expanded={!!anchor}
+        onClick={(e) => setAnchor(e.currentTarget)}
+        sx={{ maxWidth: '55vw' }}
+      >
+        <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {user.displayName}
+        </Box>
+      </Button>
+      <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
+        <MenuItem component={RouterLink} to="/account" onClick={() => setAnchor(null)}>
+          <ListItemIcon>
+            <PersonIcon fontSize="small" />
+          </ListItemIcon>
+          My account
+        </MenuItem>
+        <Divider />
+        <MenuItem onClick={signOut}>
+          <ListItemIcon>
+            <LogoutIcon fontSize="small" />
+          </ListItemIcon>
+          Sign out
+        </MenuItem>
+      </Menu>
+    </>
+  )
+}
+
+function Pages() {
+  const { can } = useSession()
+  return (
+    <Routes>
+      {can('READ_DIRECTORY') && (
+        <>
+          <Route path="/users" element={<UsersPage />} />
+          <Route path="/users/:id" element={<UserPage />} />
+          <Route path="/groups" element={<GroupsPage />} />
+          <Route path="/groups/:id" element={<GroupPage />} />
+        </>
+      )}
+      {can('READ_AUDIT') && <Route path="/audit" element={<AuditLogPage />} />}
+      <Route path="/account" element={<AccountPage />} />
+      <Route path="*" element={<Navigate to={can('READ_DIRECTORY') ? '/users' : '/account'} replace />} />
+    </Routes>
   )
 }

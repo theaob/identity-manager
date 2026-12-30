@@ -1,10 +1,34 @@
-import { useState } from 'react'
+import Alert from '@mui/material/Alert'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Paper from '@mui/material/Paper'
+import Stack from '@mui/material/Stack'
+import Typography from '@mui/material/Typography'
+import { useState, type ReactNode } from 'react'
 import { api, type CurrentUser } from '../api'
-import { ErrorNotice, Field, Form, Notice, useAction, useTitle } from '../ui'
+import { ErrorNotice, Field, Form, Muted, PasswordField, useAction, useTitle } from '../ui'
 
 type Done = (user: CurrentUser) => void
 type SessionView = { user: CurrentUser }
-export const PASSWORD_HINT = 'At least 12 characters. A few unrelated words work well.'
+const PASSWORD_HINT = 'At least 12 characters. A few unrelated words work well.'
+const PLAIN = { htmlInput: { autoCapitalize: 'none', spellCheck: false } }
+
+/** The frame of the pages people see before they are signed in. */
+export function EntryLayout({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Box component="main" sx={{ minHeight: '100dvh', display: 'grid', placeItems: { xs: 'start center', sm: 'center' }, p: 2 }}>
+      <Paper variant="outlined" sx={{ width: '100%', maxWidth: 420, p: { xs: 2.5, sm: 4 } }}>
+        <Stack sx={{ gap: 2.5 }}>
+          <div>
+            <Muted>Identity manager</Muted>
+            <Typography variant="h1">{title}</Typography>
+          </div>
+          {children}
+        </Stack>
+      </Paper>
+    </Box>
+  )
+}
 
 export function SignInPage({ onDone }: { onDone: Done }) {
   useTitle('Sign in')
@@ -13,18 +37,17 @@ export function SignInPage({ onDone }: { onDone: Done }) {
   const { busy, error, run } = useAction()
   const submit = () => run(async () => onDone((await api<SessionView>('POST', '/session', { username, password })).user))
   return (
-    <main className="entry">
-      <h1>Sign in</h1>
+    <EntryLayout title="Sign in">
       <Form onSubmit={submit}>
         <ErrorNotice error={error} />
-        <Field label="Username or email address" value={username} onChange={setUsername} error={error?.fields.username} autoComplete="username" autoCapitalize="none" autoFocus />
-        <Field label="Password" type="password" value={password} onChange={setPassword} error={error?.fields.password} autoComplete="current-password" />
-        <button className="primary wide" disabled={busy}>
+        <Field label="Username or email address" value={username} onChange={setUsername} error={error?.fields.username} autoComplete="username" slotProps={PLAIN} autoFocus />
+        <PasswordField label="Password" value={password} onChange={setPassword} error={error?.fields.password} autoComplete="current-password" />
+        <Button type="submit" variant="contained" size="large" loading={busy}>
           Sign in
-        </button>
+        </Button>
       </Form>
-      <p className="muted">Forgotten your password? Ask an administrator to reset it.</p>
-    </main>
+      <Muted>Forgotten your password? Ask an administrator to reset it.</Muted>
+    </EntryLayout>
   )
 }
 
@@ -39,21 +62,20 @@ export function SetupPage({ onDone }: { onDone: Done }) {
   })
   const submit = () => run(async () => onDone((await api<SessionView>('POST', '/setup', form)).user))
   return (
-    <main className="entry">
-      <h1>Set up Identity manager</h1>
-      <p>Create the first owner account. Owners can do everything, including adding other administrators.</p>
+    <EntryLayout title="Create the first owner">
+      <Typography variant="body2">Owners can do everything, including adding other administrators.</Typography>
       <Form onSubmit={submit}>
         <ErrorNotice error={error} />
-        <Field label="Setup code" hint="Printed in the server log when it starts." {...field('code')} autoComplete="off" autoCapitalize="none" spellCheck={false} autoFocus />
+        <Field label="Setup code" hint="Printed in the server log when it starts." {...field('code')} autoComplete="off" slotProps={PLAIN} autoFocus />
         <Field label="Full name" {...field('displayName')} autoComplete="name" />
-        <Field label="Username" {...field('username')} autoComplete="username" autoCapitalize="none" />
+        <Field label="Username" {...field('username')} autoComplete="username" slotProps={PLAIN} />
         <Field label="Email address" type="email" {...field('email')} autoComplete="email" />
-        <Field label="Password" type="password" hint={PASSWORD_HINT} {...field('password')} autoComplete="new-password" />
-        <button className="primary wide" disabled={busy}>
+        <PasswordField label="Password" hint={PASSWORD_HINT} {...field('password')} autoComplete="new-password" />
+        <Button type="submit" variant="contained" size="large" loading={busy}>
           Create owner account
-        </button>
+        </Button>
       </Form>
-    </main>
+    </EntryLayout>
   )
 }
 
@@ -61,14 +83,11 @@ export function SetupPage({ onDone }: { onDone: Done }) {
 export function NewPasswordPage({ user, onDone, onSignOut }: { user: CurrentUser; onDone: Done; onSignOut: () => Promise<void> }) {
   useTitle('Choose a password')
   return (
-    <main className="entry">
-      <h1>Choose your password</h1>
-      <Notice kind="info">Welcome, {user.displayName}. Replace your temporary password to continue.</Notice>
+    <EntryLayout title="Choose your password">
+      <Alert severity="info">Welcome, {user.displayName}. Replace your temporary password to continue.</Alert>
       <PasswordForm currentLabel="Temporary password" onDone={onDone} />
-      <button className="quiet" onClick={() => void api('DELETE', '/session').then(onSignOut, onSignOut)}>
-        Sign out
-      </button>
-    </main>
+      <Button onClick={() => void api('DELETE', '/session').then(onSignOut, onSignOut)}>Sign out</Button>
+    </EntryLayout>
   )
 }
 
@@ -87,12 +106,12 @@ export function PasswordForm({ currentLabel, onDone }: { currentLabel: string; o
   return (
     <Form onSubmit={submit}>
       <ErrorNotice error={error} />
-      <Field label={currentLabel} type="password" value={currentPassword} onChange={setCurrent} error={error?.fields.currentPassword} autoComplete="current-password" />
-      <Field label="New password" hint={PASSWORD_HINT} type="password" value={newPassword} onChange={setNew} error={error?.fields.newPassword} autoComplete="new-password" />
-      <Field label="New password again" type="password" value={repeated} onChange={setRepeated} error={mismatch ? 'The two passwords are different.' : undefined} autoComplete="new-password" />
-      <button className="primary" disabled={busy}>
+      <PasswordField label={currentLabel} value={currentPassword} onChange={setCurrent} error={error?.fields.currentPassword} autoComplete="current-password" />
+      <PasswordField label="New password" hint={PASSWORD_HINT} value={newPassword} onChange={setNew} error={error?.fields.newPassword} autoComplete="new-password" />
+      <PasswordField label="New password again" value={repeated} onChange={setRepeated} error={mismatch ? 'The two passwords are different.' : undefined} autoComplete="new-password" />
+      <Button type="submit" variant="contained" loading={busy}>
         Change password
-      </button>
+      </Button>
     </Form>
   )
 }

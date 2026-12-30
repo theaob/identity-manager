@@ -1,4 +1,26 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react'
+import VisibilityIcon from '@mui/icons-material/Visibility'
+import VisibilityOffIcon from '@mui/icons-material/VisibilityOff'
+import SearchIcon from '@mui/icons-material/Search'
+import Alert from '@mui/material/Alert'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Chip from '@mui/material/Chip'
+import CircularProgress from '@mui/material/CircularProgress'
+import Dialog from '@mui/material/Dialog'
+import DialogActions from '@mui/material/DialogActions'
+import DialogContent from '@mui/material/DialogContent'
+import DialogContentText from '@mui/material/DialogContentText'
+import DialogTitle from '@mui/material/DialogTitle'
+import IconButton from '@mui/material/IconButton'
+import InputAdornment from '@mui/material/InputAdornment'
+import Link from '@mui/material/Link'
+import Paper from '@mui/material/Paper'
+import Snackbar from '@mui/material/Snackbar'
+import Stack from '@mui/material/Stack'
+import TextField, { type TextFieldProps } from '@mui/material/TextField'
+import Typography from '@mui/material/Typography'
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Link as RouterLink } from 'react-router'
 import { ApiError, type Role, type Status } from './api'
 
 export const ROLES: { role: Role; name: string; description: string }[] = [
@@ -54,7 +76,7 @@ export function useAction() {
       setBusy(false)
     }
   }
-  return { busy, error, run, clear: () => setError(undefined) }
+  return { busy, error, run }
 }
 
 export function useTitle(title: string) {
@@ -63,145 +85,251 @@ export function useTitle(title: string) {
   }, [title])
 }
 
-export function Notice({ kind = 'error', children }: { kind?: 'error' | 'info' | 'success'; children: ReactNode }) {
+const MessageContext = createContext<(text: string) => void>(() => {})
+/** Shows a short confirmation at the bottom of the window. */
+export const useMessage = () => useContext(MessageContext)
+export function MessageProvider({ children }: { children: ReactNode }) {
+  const [message, setMessage] = useState({ text: '', id: 0 })
+  const [open, setOpen] = useState(false)
+  const show = useCallback((text: string) => {
+    setMessage((last) => ({ text, id: last.id + 1 }))
+    setOpen(true)
+  }, [])
   return (
-    <div className={`notice ${kind}`} role={kind === 'error' ? 'alert' : 'status'}>
+    <MessageContext value={show}>
       {children}
-    </div>
+      <Snackbar
+        key={message.id}
+        open={open}
+        message={message.text}
+        autoHideDuration={5000}
+        onClose={(_, reason) => reason !== 'clickaway' && setOpen(false)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      />
+    </MessageContext>
   )
 }
 
 /** The general message of an error. Problems with single fields are shown at the field instead. */
 export function ErrorNotice({ error }: { error?: ApiError }) {
   if (!error || Object.keys(error.fields).length > 0) return null
-  return <Notice>{error.message}</Notice>
+  return <Alert severity="error">{error.message}</Alert>
 }
 
-interface FieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'> {
-  label: string
+type FieldProps = Omit<TextFieldProps, 'onChange' | 'error' | 'helperText'> & {
   value: string
   onChange: (value: string) => void
   hint?: string
   error?: string
 }
-export function Field({ label, hint, error, onChange, ...input }: FieldProps) {
-  const id = useId()
-  const describedBy = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ') || undefined
+export function Field({ onChange, hint, error, ...props }: FieldProps) {
+  return <TextField onChange={(e) => onChange(e.target.value)} error={!!error} helperText={error ?? hint} {...props} />
+}
+
+export function PasswordField(props: FieldProps) {
+  const [visible, setVisible] = useState(false)
   return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      {hint && (
-        <p className="hint" id={`${id}-hint`}>
-          {hint}
-        </p>
-      )}
-      <input id={id} aria-invalid={!!error} aria-describedby={describedBy} onChange={(e) => onChange(e.target.value)} {...input} />
-      {error && (
-        <p className="field-error" id={`${id}-error`}>
-          {error}
-        </p>
-      )}
-    </div>
+    <Field
+      {...props}
+      type={visible ? 'text' : 'password'}
+      slotProps={{
+        htmlInput: { autoCapitalize: 'none', spellCheck: false },
+        input: {
+          endAdornment: (
+            <InputAdornment position="end">
+              <IconButton edge="end" size="small" aria-label={visible ? 'Hide characters' : 'Show characters'} onClick={() => setVisible(!visible)}>
+                {visible ? <VisibilityOffIcon fontSize="small" /> : <VisibilityIcon fontSize="small" />}
+              </IconButton>
+            </InputAdornment>
+          ),
+        },
+      }}
+    />
   )
 }
 
-export function Form({ onSubmit, children, className }: { onSubmit: () => void; children: ReactNode; className?: string }) {
+export function SearchField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <TextField
+      type="search"
+      placeholder={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      sx={{ maxWidth: 420 }}
+      slotProps={{
+        htmlInput: { 'aria-label': label },
+        input: {
+          startAdornment: (
+            <InputAdornment position="start">
+              <SearchIcon fontSize="small" />
+            </InputAdornment>
+          ),
+        },
+      }}
+    />
+  )
+}
+
+export function Form({ onSubmit, children }: { onSubmit: () => void; children: ReactNode }) {
   const submit = (e: FormEvent) => {
     e.preventDefault()
     onSubmit()
   }
   return (
-    <form className={className} onSubmit={submit} noValidate>
+    <Stack component="form" onSubmit={submit} noValidate sx={{ gap: 2.5 }}>
       {children}
-    </form>
+    </Stack>
   )
 }
 
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null)
+/** A dialog around a form. Fields go in `children`, with the buttons below them. */
+export function FormDialog(props: { title: string; confirm: string; busy: boolean; onSubmit: () => void; onClose: () => void; children: ReactNode }) {
   const id = useId()
-  useEffect(() => {
-    const dialog = ref.current!
-    dialog.showModal()
-    return () => dialog.close()
-  }, [])
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby={id}
-      onCancel={(e) => {
-        e.preventDefault()
-        onClose()
-      }}
-    >
-      <h2 id={id}>{title}</h2>
-      {children}
-    </dialog>
+    <Dialog open onClose={props.onClose} aria-labelledby={id} maxWidth="xs" fullWidth>
+      <Form onSubmit={props.onSubmit}>
+        <DialogTitle id={id} sx={{ pb: 0 }}>
+          {props.title}
+        </DialogTitle>
+        <DialogContent sx={{ py: 0 }}>
+          {/* The space at the top leaves room for the label of the first field. */}
+          <Stack sx={{ gap: 2.5, pt: 1 }}>{props.children}</Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2.5, pt: 0 }}>
+          <Button onClick={props.onClose}>Cancel</Button>
+          <Button type="submit" variant="contained" loading={props.busy}>
+            {props.confirm}
+          </Button>
+        </DialogActions>
+      </Form>
+    </Dialog>
   )
 }
 
-export function ConfirmDialog(props: {
-  title: string
-  children: ReactNode
-  confirm: string
-  danger?: boolean
-  action: () => Promise<unknown>
-  onClose: () => void
-}) {
+export function ConfirmDialog(props: { title: string; children: ReactNode; confirm: string; danger?: boolean; action: () => Promise<unknown>; onClose: () => void }) {
   const { busy, error, run } = useAction()
+  const id = useId()
   return (
-    <Dialog title={props.title} onClose={props.onClose}>
-      <p>{props.children}</p>
-      <ErrorNotice error={error} />
-      <div className="actions end">
-        <button type="button" onClick={props.onClose}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          className={props.danger ? 'danger' : 'primary'}
-          disabled={busy}
+    <Dialog open onClose={props.onClose} aria-labelledby={id} aria-describedby={`${id}-text`} maxWidth="xs" fullWidth>
+      <DialogTitle id={id}>{props.title}</DialogTitle>
+      <DialogContent>
+        <DialogContentText id={`${id}-text`} sx={{ mb: error ? 2 : 0 }}>
+          {props.children}
+        </DialogContentText>
+        <ErrorNotice error={error} />
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2.5 }}>
+        <Button onClick={props.onClose}>Cancel</Button>
+        <Button
+          variant="contained"
+          color={props.danger ? 'error' : 'primary'}
+          loading={busy}
           onClick={async () => (await run(props.action)) && props.onClose()}
         >
           {props.confirm}
-        </button>
-      </div>
+        </Button>
+      </DialogActions>
     </Dialog>
   )
 }
 
+/** Closes only with its button, because the password cannot be shown again. */
 export function TemporaryPasswordDialog({ name, password, onClose }: { name: string; password: string; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
+  const id = useId()
   // The clipboard only works over HTTPS or on localhost. Elsewhere people select the text.
   const copy = navigator.clipboard && (() => navigator.clipboard.writeText(password).then(() => setCopied(true)))
   return (
-    <Dialog title={`Temporary password for ${name}`} onClose={onClose}>
-      <p>Give this to them in person or over a private channel. It is shown only once, and they must replace it when they first sign in.</p>
-      <div className="secret">
-        <code>{password}</code>
-        {copy && (
-          <button type="button" onClick={copy}>
-            {copied ? 'Copied' : 'Copy'}
-          </button>
-        )}
-      </div>
-      <div className="actions end">
-        <button type="button" className="primary" onClick={onClose}>
+    <Dialog open aria-labelledby={id} maxWidth="xs" fullWidth>
+      <DialogTitle id={id}>Temporary password for {name}</DialogTitle>
+      <DialogContent>
+        <DialogContentText>
+          Give this to them in person or over a private channel. It is shown only once, and they must replace it when they first sign in.
+        </DialogContentText>
+        <Paper variant="outlined" sx={{ mt: 2, px: 2, py: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2 }}>
+          <Box component="code" sx={{ fontSize: '1.0625rem', userSelect: 'all', overflowWrap: 'anywhere' }}>
+            {password}
+          </Box>
+          {copy && <Button onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>}
+        </Paper>
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2.5 }}>
+        <Button variant="contained" onClick={onClose}>
           Done
-        </button>
-      </div>
+        </Button>
+      </DialogActions>
     </Dialog>
   )
 }
 
-export function StatusBadge({ status }: { status: Status }) {
-  return <span className={`badge ${status === 'ACTIVE' ? 'good' : 'off'}`}>{status === 'ACTIVE' ? 'Active' : 'Disabled'}</span>
+export function StatusChip({ status }: { status: Status }) {
+  return status === 'ACTIVE' ? <Chip label="Active" size="small" color="success" variant="outlined" /> : <Chip label="Disabled" size="small" />
 }
 
 export function Loading() {
   return (
-    <p className="muted" role="status">
-      Loading…
-    </p>
+    <Box sx={{ display: 'grid', placeItems: 'center', p: 6 }}>
+      <CircularProgress aria-label="Loading" />
+    </Box>
+  )
+}
+
+export function Muted({ children }: { children: ReactNode }) {
+  return (
+    <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+      {children}
+    </Typography>
+  )
+}
+
+export function PageTitle({ title, children }: { title: ReactNode; children?: ReactNode }) {
+  return (
+    <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 2 }}>
+      <Typography variant="h1" sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5, overflowWrap: 'anywhere' }}>
+        {title}
+      </Typography>
+      {children && <Stack sx={{ flexDirection: 'row', gap: 1 }}>{children}</Stack>}
+    </Box>
+  )
+}
+
+export function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Paper component="section" variant="outlined" sx={{ p: 2.5, minWidth: 0 }}>
+      <Stack sx={{ gap: 2 }}>
+        <Typography variant="h2">{title}</Typography>
+        {children}
+      </Stack>
+    </Paper>
+  )
+}
+
+/** Sections next to each other while there is room. */
+export function Columns({ children }: { children: ReactNode }) {
+  return <Box sx={{ display: 'grid', gap: 2.5, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))' }}>{children}</Box>
+}
+
+export function Facts({ items }: { items: [string, ReactNode][] }) {
+  return (
+    <Box component="dl" sx={{ m: 0, display: 'grid', gridTemplateColumns: 'max-content 1fr', columnGap: 3, rowGap: 1 }}>
+      {items.map(([name, value]) => (
+        <Box key={name} sx={{ display: 'contents' }}>
+          <Typography component="dt" variant="body2" sx={{ color: 'text.secondary' }}>
+            {name}
+          </Typography>
+          <Typography component="dd" variant="body2" sx={{ m: 0, overflowWrap: 'anywhere' }}>
+            {value}
+          </Typography>
+        </Box>
+      ))}
+    </Box>
+  )
+}
+
+export function PageLink({ to, children }: { to: string; children: ReactNode }) {
+  return (
+    <Link component={RouterLink} to={to}>
+      {children}
+    </Link>
   )
 }

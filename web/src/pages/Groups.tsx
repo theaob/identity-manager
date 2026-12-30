@@ -1,8 +1,32 @@
+import AddIcon from '@mui/icons-material/Add'
+import ArrowBackIcon from '@mui/icons-material/ArrowBack'
+import CloseIcon from '@mui/icons-material/Close'
+import Autocomplete from '@mui/material/Autocomplete'
+import Button from '@mui/material/Button'
+import IconButton from '@mui/material/IconButton'
+import List from '@mui/material/List'
+import ListItem from '@mui/material/ListItem'
+import ListItemText from '@mui/material/ListItemText'
+import Paper from '@mui/material/Paper'
+import Table from '@mui/material/Table'
+import TableBody from '@mui/material/TableBody'
+import TableCell from '@mui/material/TableCell'
+import TableContainer from '@mui/material/TableContainer'
+import TableHead from '@mui/material/TableHead'
+import TableRow from '@mui/material/TableRow'
+import TextField from '@mui/material/TextField'
+import Tooltip from '@mui/material/Tooltip'
+import Typography from '@mui/material/Typography'
 import { useDeferredValue, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link as RouterLink, useNavigate, useParams } from 'react-router'
 import { api, type GroupDetail, type GroupRef, type GroupSummary, type User } from '../api'
 import { useSession } from '../App'
-import { ConfirmDialog, Dialog, ErrorNotice, Field, Form, Loading, StatusBadge, useAction, useLoad, useTitle } from '../ui'
+import {
+  Columns, ConfirmDialog, ErrorNotice, Field, FormDialog, Loading, Muted, PageLink, PageTitle, SearchField, Section, StatusChip,
+  useAction, useLoad, useMessage, useTitle,
+} from '../ui'
+
+const WIDE_ONLY = { display: { xs: 'none', sm: 'table-cell' } }
 
 export function GroupsPage() {
   useTitle('Groups')
@@ -14,76 +38,68 @@ export function GroupsPage() {
   const { data, error } = useLoad(() => api<GroupSummary[]>('GET', `/groups?${new URLSearchParams({ q })}`), [q])
   return (
     <>
-      <div className="title-row">
-        <h1>Groups</h1>
+      <PageTitle title="Groups">
         {can('MANAGE_USERS') && (
-          <button className="primary" onClick={() => setCreating(true)}>
+          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreating(true)}>
             New group
-          </button>
+          </Button>
         )}
-      </div>
-      <div className="filters">
-        <input type="search" aria-label="Search groups" placeholder="Search by name or description" value={text} onChange={(e) => setText(e.target.value)} />
-      </div>
+      </PageTitle>
+      <SearchField label="Search groups" value={text} onChange={setText} />
       <ErrorNotice error={error} />
       {!data ? (
         !error && <Loading />
       ) : data.length === 0 ? (
-        <p className="muted">{q ? 'No groups match.' : 'No groups yet. Groups will decide which applications people can open.'}</p>
+        <Muted>{q ? 'No groups match.' : 'No groups yet. Groups will decide which applications people can open.'}</Muted>
       ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Description</th>
-                <th className="number">Users</th>
-                <th className="number">Groups inside</th>
-              </tr>
-            </thead>
-            <tbody>
+        <TableContainer component={Paper} variant="outlined">
+          <Table aria-label="Groups">
+            <TableHead>
+              <TableRow>
+                <TableCell>Name</TableCell>
+                <TableCell sx={WIDE_ONLY}>Description</TableCell>
+                <TableCell align="right">Users</TableCell>
+                <TableCell align="right">Groups inside</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
               {data.map((group) => (
-                <tr key={group.id}>
-                  <td>
-                    <Link to={`/groups/${group.id}`}>{group.name}</Link>
-                  </td>
-                  <td className="wrap">{group.description}</td>
-                  <td className="number">{group.userCount}</td>
-                  <td className="number">{group.childCount}</td>
-                </tr>
+                <TableRow key={group.id} hover>
+                  <TableCell>
+                    <PageLink to={`/groups/${group.id}`}>{group.name}</PageLink>
+                  </TableCell>
+                  <TableCell sx={{ ...WIDE_ONLY, overflowWrap: 'anywhere' }}>{group.description}</TableCell>
+                  <TableCell align="right">{group.userCount}</TableCell>
+                  <TableCell align="right">{group.childCount}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TableBody>
+          </Table>
+        </TableContainer>
       )}
       {creating && (
-        <GroupDialog title="New group" button="Create group" initial={{ name: '', description: '' }} onClose={() => setCreating(false)}
-          save={async (form) => navigate(`/groups/${(await api<GroupSummary>('POST', '/groups', form)).id}`)} />
+        <GroupDialog
+          title="New group"
+          confirm="Create group"
+          initial={{ name: '', description: '' }}
+          onClose={() => setCreating(false)}
+          save={async (form) => navigate(`/groups/${(await api<GroupSummary>('POST', '/groups', form)).id}`)}
+        />
       )}
     </>
   )
 }
 
 type GroupForm = { name: string; description: string }
-function GroupDialog(props: { title: string; button: string; initial: GroupForm; save: (form: GroupForm) => Promise<unknown>; onClose: () => void }) {
+function GroupDialog(props: { title: string; confirm: string; initial: GroupForm; save: (form: GroupForm) => Promise<unknown>; onClose: () => void }) {
   const [form, setForm] = useState(props.initial)
   const { busy, error, run } = useAction()
   return (
-    <Dialog title={props.title} onClose={props.onClose}>
-      <Form onSubmit={() => run(() => props.save(form))}>
-        <ErrorNotice error={error} />
-        <Field label="Name" value={form.name} onChange={(name) => setForm({ ...form, name })} error={error?.fields.name} autoComplete="off" />
-        <Field label="Description (optional)" value={form.description} onChange={(description) => setForm({ ...form, description })} error={error?.fields.description} autoComplete="off" />
-        <div className="actions end">
-          <button type="button" onClick={props.onClose}>
-            Cancel
-          </button>
-          <button className="primary" disabled={busy}>
-            {props.button}
-          </button>
-        </div>
-      </Form>
-    </Dialog>
+    <FormDialog title={props.title} confirm={props.confirm} busy={busy} onClose={props.onClose} onSubmit={() => run(() => props.save(form))}>
+      <ErrorNotice error={error} />
+      <Field label="Name" value={form.name} onChange={(name) => setForm({ ...form, name })} error={error?.fields.name} autoComplete="off" autoFocus />
+      <Field label="Description (optional)" value={form.description} onChange={(description) => setForm({ ...form, description })} error={error?.fields.description} autoComplete="off" />
+    </FormDialog>
   )
 }
 
@@ -91,14 +107,15 @@ export function GroupPage() {
   const { id = '' } = useParams()
   const { can } = useSession()
   const navigate = useNavigate()
+  const showMessage = useMessage()
   const { data, error, reload } = useLoad(() => api<GroupDetail>('GET', `/groups/${id}`), [id])
   const [dialog, setDialog] = useState<'edit' | 'delete' | null>(null)
   const removal = useAction()
   useTitle(data?.group.name ?? 'Group')
   const back = (
-    <p className="back">
-      <Link to="/groups">Groups</Link>
-    </p>
+    <Button component={RouterLink} to="/groups" startIcon={<ArrowBackIcon />} sx={{ justifySelf: 'start', mb: -1.5, ml: -1 }}>
+      All groups
+    </Button>
   )
   if (!data) return <>{back}{error ? <ErrorNotice error={error} /> : <Loading />}</>
 
@@ -108,101 +125,113 @@ export function GroupPage() {
     await api(method, `/groups/${id}/${path}`)
     await reload()
   }
+  const removeButton = (name: string, path: string) =>
+    editable && (
+      <Tooltip title={`Remove ${name}`}>
+        <span>
+          <IconButton size="small" edge="end" aria-label={`Remove ${name}`} disabled={removal.busy} onClick={() => removal.run(() => change('DELETE', path))}>
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        </span>
+      </Tooltip>
+    )
   return (
     <>
       {back}
-      <div className="title-row">
-        <h1>{group.name}</h1>
+      <PageTitle title={group.name}>
         {editable && (
-          <div className="actions">
-            <button onClick={() => setDialog('edit')}>Edit</button>
-            <button className="danger-text" onClick={() => setDialog('delete')}>
+          <>
+            <Button variant="outlined" onClick={() => setDialog('edit')}>
+              Edit
+            </Button>
+            <Button variant="outlined" color="error" onClick={() => setDialog('delete')}>
               Delete
-            </button>
-          </div>
+            </Button>
+          </>
         )}
-      </div>
-      {group.description && <p>{group.description}</p>}
+      </PageTitle>
+      {group.description && <Typography>{group.description}</Typography>}
       <ErrorNotice error={error ?? removal.error} />
-      <div className="columns">
-        <section>
-          <h2>Users</h2>
+      <Columns>
+        <Section title="Users">
           {editable && (
             <Picker
               label="Add a user"
-              search={async (q) => (await api<{ items: User[] }>('GET', `/users?${new URLSearchParams({ q, limit: '8', status: 'ACTIVE' })}`)).items.map((u) => ({ id: u.id, name: `${u.displayName} (${u.username})` }))}
+              search={async (q) => {
+                const found = await api<{ items: User[] }>('GET', `/users?${new URLSearchParams({ q, limit: '20', status: 'ACTIVE' })}`)
+                return found.items.map((u) => ({ id: u.id, name: `${u.displayName} (${u.username})` }))
+              }}
               exclude={users.map((u) => u.id)}
               onPick={(userId) => change('PUT', `users/${userId}`)}
             />
           )}
-          {users.length === 0 && <p className="muted">No users in this group.</p>}
-          <ul className="plain rows">
+          {users.length === 0 && <Muted>No users in this group.</Muted>}
+          <List dense disablePadding>
             {users.map((user) => (
-              <li key={user.id}>
-                <span>
-                  <Link to={`/users/${user.id}`}>{user.displayName}</Link> <span className="muted">{user.username}</span>{' '}
-                  {user.status === 'DISABLED' && <StatusBadge status={user.status} />}
-                </span>
-                {editable && (
-                  <button className="quiet" aria-label={`Remove ${user.displayName}`} disabled={removal.busy} onClick={() => removal.run(() => change('DELETE', `users/${user.id}`))}>
-                    Remove
-                  </button>
-                )}
-              </li>
+              <ListItem key={user.id} divider disableGutters secondaryAction={removeButton(user.displayName, `users/${user.id}`)}>
+                <ListItemText primary={<PageLink to={`/users/${user.id}`}>{user.displayName}</PageLink>} secondary={user.username} />
+                {user.status === 'DISABLED' && <StatusChip status={user.status} />}
+              </ListItem>
             ))}
-          </ul>
-        </section>
-        <section>
-          <h2>Groups inside this one</h2>
-          <p className="muted">Their users count as members of {group.name} too.</p>
+          </List>
+        </Section>
+        <Section title="Groups inside this one">
           {editable && (
             <Picker
               label="Add a group"
-              search={async (q) => (await api<GroupSummary[]>('GET', `/groups?${new URLSearchParams({ q })}`)).slice(0, 8)}
+              search={(q) => api<GroupSummary[]>('GET', `/groups?${new URLSearchParams({ q })}`)}
               exclude={[id, ...children.map((c) => c.id)]}
               onPick={(childId) => change('PUT', `groups/${childId}`)}
             />
           )}
-          <ul className="plain rows">
+          <Muted>Users of these groups count as members of {group.name} too.</Muted>
+          <List dense disablePadding>
             {children.map((child) => (
-              <li key={child.id}>
-                <Link to={`/groups/${child.id}`}>{child.name}</Link>
-                {editable && (
-                  <button className="quiet" aria-label={`Remove ${child.name}`} disabled={removal.busy} onClick={() => removal.run(() => change('DELETE', `groups/${child.id}`))}>
-                    Remove
-                  </button>
-                )}
-              </li>
+              <ListItem key={child.id} divider disableGutters secondaryAction={removeButton(child.name, `groups/${child.id}`)}>
+                <ListItemText primary={<PageLink to={`/groups/${child.id}`}>{child.name}</PageLink>} />
+              </ListItem>
             ))}
-          </ul>
+          </List>
           {parents.length > 0 && (
-            <>
-              <h3>Part of</h3>
-              <ul className="plain">
+            <div>
+              <Typography variant="h3">Part of</Typography>
+              <List dense disablePadding>
                 {parents.map((parent) => (
-                  <li key={parent.id}>
-                    <Link to={`/groups/${parent.id}`}>{parent.name}</Link>
-                  </li>
+                  <ListItem key={parent.id} disableGutters>
+                    <ListItemText primary={<PageLink to={`/groups/${parent.id}`}>{parent.name}</PageLink>} />
+                  </ListItem>
                 ))}
-              </ul>
-            </>
+              </List>
+            </div>
           )}
-        </section>
-      </div>
+        </Section>
+      </Columns>
       {dialog === 'edit' && (
-        <GroupDialog title="Edit group" button="Save" initial={{ name: group.name, description: group.description }} onClose={() => setDialog(null)}
+        <GroupDialog
+          title="Edit group"
+          confirm="Save"
+          initial={{ name: group.name, description: group.description }}
+          onClose={() => setDialog(null)}
           save={async (form) => {
             await api('PUT', `/groups/${id}`, form)
             await reload()
             setDialog(null)
-          }} />
+            showMessage('Group saved.')
+          }}
+        />
       )}
       {dialog === 'delete' && (
-        <ConfirmDialog title={`Delete ${group.name}?`} confirm="Delete group" danger onClose={() => setDialog(null)}
+        <ConfirmDialog
+          title={`Delete ${group.name}?`}
+          confirm="Delete group"
+          danger
+          onClose={() => setDialog(null)}
           action={async () => {
             await api('DELETE', `/groups/${id}`)
+            showMessage(`${group.name} deleted.`)
             navigate('/groups')
-          }}>
+          }}
+        >
           The users and groups inside it are kept, but lose this membership. This cannot be undone.
         </ConfirmDialog>
       )}
@@ -214,25 +243,31 @@ export function GroupPage() {
 function Picker(props: { label: string; search: (q: string) => Promise<GroupRef[]>; exclude: string[]; onPick: (id: string) => Promise<unknown> }) {
   const [text, setText] = useState('')
   const q = useDeferredValue(text.trim())
-  const { data, error } = useLoad(async () => (q ? props.search(q) : []), [q])
+  const { data, error } = useLoad(async () => ({ q, items: q ? await props.search(q) : [] }), [q])
   const pick = useAction()
-  const results = data?.filter((item) => !props.exclude.includes(item.id)) ?? []
+  const loading = q !== '' && data?.q !== q
   return (
-    <div className="picker">
-      <Field label={props.label} type="search" placeholder="Type a name" value={text} onChange={setText} autoComplete="off" />
+    <>
+      <Autocomplete
+        value={null}
+        inputValue={text}
+        onInputChange={(_, value, reason) => reason !== 'reset' && setText(value)}
+        onChange={async (_, choice) => {
+          if (choice && (await pick.run(() => props.onPick(choice.id)))) setText('')
+        }}
+        options={loading ? [] : (data?.items ?? []).filter((item) => !props.exclude.includes(item.id))}
+        getOptionLabel={(option) => option.name}
+        getOptionKey={(option) => option.id}
+        // The server has already filtered them.
+        filterOptions={(options) => options}
+        loading={loading}
+        noOptionsText={q ? 'Nothing else matches.' : 'Type a name'}
+        disabled={pick.busy}
+        forcePopupIcon={false}
+        size="small"
+        renderInput={(params) => <TextField {...params} label={props.label} />}
+      />
       <ErrorNotice error={error ?? pick.error} />
-      {q && data && (
-        <ul className="plain results">
-          {results.map((item) => (
-            <li key={item.id}>
-              <button type="button" disabled={pick.busy} onClick={async () => (await pick.run(() => props.onPick(item.id))) && setText('')}>
-                {item.name}
-              </button>
-            </li>
-          ))}
-          {results.length === 0 && <li className="muted">Nothing else matches.</li>}
-        </ul>
-      )}
-    </div>
+    </>
   )
 }

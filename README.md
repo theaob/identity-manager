@@ -56,6 +56,10 @@ The app now answers on port 443. Restart it after renewing the certificate.
 
 **Behind a reverse proxy instead?** Keep the default setup, let the proxy handle HTTPS, and set `IDM_FORWARD_HEADERS=native` in `.env`. Only do this if the proxy overwrites the `X-Forwarded-*` headers. Otherwise anyone can fake their address and get around the sign-in limits.
 
+## Browsers
+
+The web interface is made with React and [Material UI](https://mui.com/material-ui/). It needs Chrome 117, Edge 121, Firefox 121, Safari 17 or later, and follows the light or dark setting of the device.
+
 ## Roles
 
 | Role | Can do |

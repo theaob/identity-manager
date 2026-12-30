@@ -148,6 +148,21 @@ class SignInTest : AppTest() {
     }
 
     @Test
+    fun `each page allows only its own styles`() {
+        val nonces = listOf("/", "/", "/users/some-page", "/index.html").map { path ->
+            val page = browser().get(path)
+            val nonce = Regex("nonce=\"([^\"]+)\"").find(page.content)!!.groupValues[1]
+            assertThat(page.headers.firstValue("Content-Security-Policy").get())
+                .contains("style-src 'self' 'nonce-$nonce'").doesNotContain("unsafe")
+            assertThat(page.headers.firstValue("Cache-Control").get()).contains("no-store")
+            nonce
+        }
+        assertThat(nonces.toSet()).hasSize(4)
+        assertThat(nonces).allMatch { it.length == 24 }
+        assertThat(browser().get("/api/session").headers.firstValue("Content-Security-Policy").get()).doesNotContain("nonce")
+    }
+
+    @Test
     fun `only the health check and the web interface are public`() {
         val visitor = browser()
         assertThat(visitor.get("/actuator/health").text("status")).isEqualTo("UP")

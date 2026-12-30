@@ -1,8 +1,17 @@
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import MenuItem from '@mui/material/MenuItem'
+import Paper from '@mui/material/Paper'
+import Table from '@mui/material/Table'
+import TableBody from '@mui/material/TableBody'
+import TableCell from '@mui/material/TableCell'
+import TableContainer from '@mui/material/TableContainer'
+import TableHead from '@mui/material/TableHead'
+import TableRow from '@mui/material/TableRow'
+import TextField from '@mui/material/TextField'
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router'
-import { api, type AuditEvent, type AuditPage } from '../api'
-import { ErrorNotice, formatTime, Loading, roleName, useAction, useTitle } from '../ui'
-import type { Role } from '../api'
+import { api, type AuditEvent, type AuditPage, type Role } from '../api'
+import { ErrorNotice, formatTime, Loading, Muted, PageLink, PageTitle, roleName, useAction, useTitle } from '../ui'
 
 const ACTIONS: Record<string, string> = {
   'setup.completed': 'Finished setup',
@@ -44,28 +53,35 @@ function describe({ action, details }: AuditEvent): string {
     .join('; ')
 }
 
+const FILTERS = [
+  ['all', 'Everything'],
+  ['session.', 'Sign-ins and sign-outs'],
+  ['user.', 'User changes'],
+  ['group.', 'Group changes'],
+]
+
 export function AuditLogPage() {
   useTitle('Audit log')
-  const [filter, setFilter] = useState('')
+  const [filter, setFilter] = useState('all')
   return (
     <>
-      <div className="title-row">
-        <h1>Audit log</h1>
-        <label className="inline">
-          Show
-          <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="">Everything</option>
-            <option value="session.">Sign-ins and sign-outs</option>
-            <option value="user.">User changes</option>
-            <option value="group.">Group changes</option>
-          </select>
-        </label>
-      </div>
-      <AuditList key={filter} query={filter ? `action=${filter}` : ''} />
+      <PageTitle title="Audit log">
+        <TextField select label="Show" value={filter} onChange={(e) => setFilter(e.target.value)} sx={{ width: 220 }}>
+          {FILTERS.map(([value, name]) => (
+            <MenuItem key={value} value={value}>
+              {name}
+            </MenuItem>
+          ))}
+        </TextField>
+      </PageTitle>
+      <AuditList key={filter} query={filter === 'all' ? '' : `action=${filter}`} />
     </>
   )
 }
 
+const WIDE_ONLY = { display: { xs: 'none', md: 'table-cell' } }
+
+/** `compact` is for the page of one user, where it is clear who is affected. */
 export function AuditList({ query, compact = false }: { query: string; compact?: boolean }) {
   const [items, setItems] = useState<AuditEvent[]>()
   const [next, setNext] = useState<number | null>(null)
@@ -81,48 +97,63 @@ export function AuditList({ query, compact = false }: { query: string; compact?:
   useEffect(() => void load(), [query])
 
   if (!items) return error ? <ErrorNotice error={error} /> : <Loading />
-  if (items.length === 0) return <p className="muted">Nothing recorded yet.</p>
+  if (items.length === 0) return <Muted>Nothing recorded yet.</Muted>
   return (
     <>
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Time</th>
-              <th>Who</th>
-              <th>What</th>
-              {!compact && <th>Affected</th>}
-              <th>Details</th>
-              <th>Address</th>
-            </tr>
-          </thead>
-          <tbody>
+      <TableContainer component={compact ? 'div' : Paper} {...(!compact && { variant: 'outlined' })}>
+        <Table size="small" aria-label="Audit log">
+          <TableHead>
+            <TableRow>
+              <TableCell sx={WIDE_ONLY}>Time</TableCell>
+              <TableCell>Who</TableCell>
+              <TableCell>What</TableCell>
+              {!compact && <TableCell>Affected</TableCell>}
+              <TableCell sx={WIDE_ONLY}>Details</TableCell>
+              <TableCell sx={WIDE_ONLY}>Address</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
             {items.map((event) => (
-              <tr key={event.id}>
-                <td className="nowrap">{formatTime(event.at)}</td>
-                <td>{event.actorName ?? <span className="muted">{event.action === 'setup.completed' ? 'Setup page' : 'Not signed in'}</span>}</td>
-                <td>{event.succeeded ? (ACTIONS[event.action] ?? event.action) : <span className="bad">Sign-in failed</span>}</td>
+              <TableRow key={event.id}>
+                <TableCell sx={{ ...WIDE_ONLY, whiteSpace: 'nowrap' }}>{formatTime(event.at)}</TableCell>
+                <TableCell>{event.actorName ?? <Muted>{event.action === 'setup.completed' ? 'Setup page' : 'Not signed in'}</Muted>}</TableCell>
+                <TableCell>
+                  {event.succeeded ? (
+                    (ACTIONS[event.action] ?? event.action)
+                  ) : (
+                    <Box component="span" sx={{ color: 'error.main' }}>
+                      Sign-in failed
+                    </Box>
+                  )}
+                  {/* Narrow windows have no columns for the details and the time. */}
+                  <Box sx={{ display: { md: 'none' } }}>
+                    <Muted>{describe(event)}</Muted>
+                    <Muted>{formatTime(event.at)}</Muted>
+                  </Box>
+                </TableCell>
                 {!compact && (
-                  <td>
+                  <TableCell>
                     {event.targetId && event.action !== 'group.deleted' ? (
-                      <Link to={`/${event.targetType}s/${event.targetId}`}>{event.targetName}</Link>
+                      <PageLink to={`/${event.targetType}s/${event.targetId}`}>{event.targetName}</PageLink>
                     ) : (
                       event.targetName
                     )}
-                  </td>
+                  </TableCell>
                 )}
-                <td className="wrap">{describe(event)}</td>
-                <td className="muted">{event.ip}</td>
-              </tr>
+                <TableCell sx={{ ...WIDE_ONLY, overflowWrap: 'anywhere' }}>{describe(event)}</TableCell>
+                <TableCell sx={WIDE_ONLY}>
+                  <Muted>{event.ip}</Muted>
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
-      </div>
+          </TableBody>
+        </Table>
+      </TableContainer>
       <ErrorNotice error={error} />
       {next && (
-        <button disabled={busy} onClick={() => void load(next)}>
+        <Button variant="outlined" loading={busy} onClick={() => void load(next)} sx={{ justifySelf: 'start', alignSelf: 'start' }}>
           Show older entries
-        </button>
+        </Button>
       )}
     </>
   )

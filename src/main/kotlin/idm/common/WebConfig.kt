@@ -20,8 +20,11 @@ import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWrite
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer
 import org.springframework.web.servlet.resource.PathResourceResolver
+import org.springframework.web.servlet.resource.TransformedResource
 import tools.jackson.databind.json.JsonMapper
+import java.security.SecureRandom
 import java.time.Duration
+import java.util.Base64
 
 @Configuration
 class SecurityConfig {
@@ -48,8 +51,8 @@ class SecurityConfig {
         http.requestCache { it.disable() }
         http.logout { it.disable() }
         http.headers { headers ->
-            headers.contentSecurityPolicy {
-                it.policyDirectives("default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+            headers.addHeaderWriter { request, response ->
+                response.setHeader("Content-Security-Policy", contentSecurityPolicy(request.getAttribute(STYLE_NONCE) as String?))
             }
             // Only for this host name: the organization's other servers may not use HTTPS.
             headers.httpStrictTransportSecurity { it.includeSubDomains(false) }
@@ -85,7 +88,9 @@ class WebConfig : WebMvcConfigurer {
             .setCacheControl(CacheControl.maxAge(Duration.ofDays(365)).cachePublic().immutable())
         registry.addResourceHandler("/**")
             .addResourceLocations("classpath:/static/")
-            .setCacheControl(CacheControl.noCache())
+            // Each page has its own nonce, so a stored copy would not match the policy sent with it.
+            .setCacheControl(CacheControl.noStore())
+            .setUseLastModified(false)
             .resourceChain(false)
             .addResolver(object : PathResourceResolver() {
                 override fun getResource(resourcePath: String, location: Resource): Resource? =
@@ -93,5 +98,23 @@ class WebConfig : WebMvcConfigurer {
                         ?: if (resourcePath.startsWith("api/") || resourcePath.startsWith("actuator/")) null
                         else super.getResource("index.html", location)
             })
+            .addTransformer { request, resource, chain ->
+                val page = chain.transform(request, resource)
+                if (page.filename != "index.html") return@addTransformer page
+                val nonce = newNonce()
+                request.setAttribute(STYLE_NONCE, nonce)
+                TransformedResource(page, page.getContentAsString(Charsets.UTF_8).replace("__CSP_NONCE__", nonce).toByteArray())
+            }
     }
 }
+
+private const val STYLE_NONCE = "idm.styleNonce"
+private val random = SecureRandom()
+
+private fun newNonce(): String = Base64.getEncoder().encodeToString(ByteArray(16).also(random::nextBytes))
+
+/** The web interface adds its styles while it runs. The nonce allows those, and no styles that somebody else slips in. */
+private fun contentSecurityPolicy(nonce: String?): String =
+    "default-src 'self'; " +
+        (if (nonce != null) "style-src 'self' 'nonce-$nonce'; " else "") +
+        "img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
