@@ -6,6 +6,7 @@ import Stack from '@mui/material/Stack'
 import Typography from '@mui/material/Typography'
 import { useState, type ReactNode } from 'react'
 import { api, type CurrentUser } from '../api'
+import { Brand } from '../Brand'
 import { ErrorNotice, Field, Form, Muted, PasswordField, useAction, useTitle } from '../ui'
 
 type Done = (user: CurrentUser) => void
@@ -19,10 +20,8 @@ export function EntryLayout({ title, children }: { title: string; children: Reac
     <Box component="main" sx={{ minHeight: '100dvh', display: 'grid', placeItems: { xs: 'start center', sm: 'center' }, p: 2 }}>
       <Paper variant="outlined" sx={{ width: '100%', maxWidth: 420, p: { xs: 2.5, sm: 4 } }}>
         <Stack sx={{ gap: 2.5 }}>
-          <div>
-            <Muted>Identity Manager</Muted>
-            <Typography variant="h1">{title}</Typography>
-          </div>
+          <Brand />
+          <Typography variant="h1">{title}</Typography>
           {children}
         </Stack>
       </Paper>

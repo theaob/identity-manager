@@ -19,10 +19,10 @@ import ListItemText from '@mui/material/ListItemText'
 import Menu from '@mui/material/Menu'
 import MenuItem from '@mui/material/MenuItem'
 import Toolbar from '@mui/material/Toolbar'
-import Typography from '@mui/material/Typography'
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { Link as RouterLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { api, ApiError, setSessionListener, type CurrentUser, type Permission } from './api'
+import { Brand } from './Brand'
 import { AccountPage } from './pages/Account'
 import { AuditLogPage } from './pages/Audit'
 import { EntryLayout, NewPasswordPage, SetupPage, SignInPage } from './pages/Entry'
@@ -107,16 +107,18 @@ function Console() {
               <MenuIcon />
             </IconButton>
           )}
-          <Typography component="p" sx={{ fontWeight: 700, fontSize: '1.0625rem', flexGrow: 1 }}>
-            Identity Manager
-          </Typography>
+          <Box sx={{ flexGrow: 1 }}>
+            <Brand />
+          </Box>
           <AccountMenu />
         </Toolbar>
       </AppBar>
       {hasPages && (
         <>
           <Drawer variant="temporary" open={drawerOpen} onClose={() => setDrawerOpen(false)} slotProps={{ paper }} sx={{ display: { md: 'none' } }}>
-            <Toolbar sx={{ fontWeight: 700 }}>Identity Manager</Toolbar>
+            <Toolbar>
+              <Brand />
+            </Toolbar>
             {navigation}
           </Drawer>
           <Drawer variant="permanent" slotProps={{ paper }} sx={{ width: DRAWER_WIDTH, flexShrink: 0, display: { xs: 'none', md: 'block' }, '& .MuiDrawer-paper': { zIndex: 1 } }}>
