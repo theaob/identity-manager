@@ -172,6 +172,7 @@ class SignInServer {
         sessions: BrowserSessions,
         applications: ApplicationStore,
         store: SignInStore,
+        signIns: SignIns,
         claims: Claims,
         users: UserStore,
         audit: Audit,
@@ -213,7 +214,7 @@ class SignInServer {
                     val returnToApplication = OidcLogoutAuthenticationSuccessHandler().apply { setLogoutHandler { _, _, _ -> } }
                     endpoint.logoutResponseHandler { request, response, result ->
                         result as OidcLogoutAuthenticationToken
-                        signOut(request, result, sessions, users, audit)
+                        signOut(request, result, sessions, signIns, users, audit)
                         if (result.postLogoutRedirectUri.isNullOrEmpty()) response.sendRedirect("/sign-out")
                         else returnToApplication.onAuthenticationSuccess(request, response, result)
                     }
@@ -303,11 +304,13 @@ class SignInServer {
         response.sendRedirect(answer.build(true).toUriString())
     }
 
-    private fun signOut(request: HttpServletRequest, result: OidcLogoutAuthenticationToken, sessions: BrowserSessions, users: UserStore, audit: Audit) {
+    private fun signOut(request: HttpServletRequest, result: OidcLogoutAuthenticationToken, sessions: BrowserSessions, signIns: SignIns, users: UserStore, audit: Audit) {
+        // The session here may be over already, or a newer one. What came from the same sign-in as this application ends anyway.
+        result.idToken?.getClaimAsString(SignInStore.SIGN_IN_ID)?.let(signIns::browserOf)?.let { sessions.signedOut(listOf(it)) }
         if (!result.isPrincipalAuthenticated) return
         val account = users.find(AppUser.id(result.principal as Authentication)) ?: return
         audit.record(account.asActor(request.remoteAddr), "session.sign_out", AuditTarget("user", account.id, account.username))
-        sessions.end(request)
+        sessions.signOut(request)
     }
 
     /** Our sign-in page, which returns to the same request afterwards. */
@@ -350,6 +353,8 @@ class SignInServer {
         claims["revocation_endpoint_auth_methods_supported"] = listOf("client_secret_basic", "client_secret_post")
         claims["introspection_endpoint_auth_methods_supported"] = listOf("client_secret_basic", "client_secret_post")
         claims["prompt_values_supported"] = listOf("none", "login")
+        claims["backchannel_logout_supported"] = true
+        claims["backchannel_logout_session_supported"] = true
         claims["request_parameter_supported"] = false
         claims["request_uri_parameter_supported"] = false
         claims -= setOf("tls_client_certificate_bound_access_tokens", "dpop_signing_alg_values_supported")
@@ -379,7 +384,7 @@ private class AppUserFilter(private val signedIn: SignedIn, private val sessions
         val again = path == AUTHORIZE && wantsNewSignIn(request, since)
         request.setAttribute(AGAIN, again)
         val context = SecurityContextHolder.createEmptyContext()
-        if (account != null && (path == SIGN_OUT || account.isReady && !again)) context.authentication = AppUser.of(account, since)
+        if (account != null && (path == SIGN_OUT || account.isReady && !again)) context.authentication = AppUser.of(account, since, sessions.browser(account, request))
         SecurityContextHolder.setContext(context)
         chain.doFilter(request, response)
     }

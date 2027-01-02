@@ -63,7 +63,7 @@ const FAILURES: Record<string, string> = {
 }
 const METHODS: Record<string, string> = { password: 'Password', app: 'Password and authenticator app', recovery_code: 'Password and recovery code', passkey: 'Passkey', link: 'One-time link' }
 const PURPOSES: Record<string, string> = { INVITATION: 'Invitation', RESET: 'Password link', RECOVERY: 'Recovery on the server' }
-const FIELDS: Record<string, string> = { username: 'Username', email: 'Email', displayName: 'Name', name: 'Name', description: 'Description', homeUrl: 'Address', redirectUris: 'Sign-in addresses', signOutUris: 'Sign-out addresses', forEveryone: 'Open to everyone', requirePkce: 'PKCE required' }
+const FIELDS: Record<string, string> = { username: 'Username', email: 'Email', displayName: 'Name', name: 'Name', description: 'Description', homeUrl: 'Address', redirectUris: 'Sign-in addresses', signOutUris: 'Sign-out addresses', signOutNoticeUri: 'Address for sign-out notices', forEveryone: 'Open to everyone', requirePkce: 'PKCE required' }
 
 function describe({ action, details }: AuditEvent): string {
   if (typeof details.reason === 'string') return FAILURES[details.reason] ?? details.reason
@@ -146,7 +146,7 @@ export function AuditList({ query, compact = false }: { query: string; compact?:
             {items.map((event) => (
               <TableRow key={event.id}>
                 <TableCell sx={{ ...WIDE_ONLY, whiteSpace: 'nowrap' }}>{formatTime(event.at)}</TableCell>
-                <TableCell>{event.actorName ?? <Muted>{event.action === 'setup.completed' ? 'Setup page' : 'Not signed in'}</Muted>}</TableCell>
+                <TableCell>{event.actorName ?? <Muted>{event.action === 'setup.completed' ? 'Setup page' : event.details.by === 'settings' ? 'Server settings' : 'Not signed in'}</Muted>}</TableCell>
                 <TableCell>
                   {event.succeeded ? (
                     (ACTIONS[event.action] ?? event.action)

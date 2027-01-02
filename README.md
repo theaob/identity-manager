@@ -117,15 +117,39 @@ What an application learns depends on the scopes it asks for:
 | `email` | `email`. An administrator entered it, and the person has not confirmed it. |
 | `groups` | `groups`: the names of the person's groups, but only of those assigned to this application |
 
-**Losing access.** When someone is disabled, resets their password or leaves the last group that opens an application, it can no longer refresh their sign-in or look them up here. Applications that follow the lifetime of their tokens notice within 15 minutes. An application with sessions of its own may keep someone signed in until its session ends.
+**Losing access.** When someone is disabled, resets their password or leaves the last group that opens an application, it can no longer refresh their sign-in or look them up here. Applications with a sign-out notice address are told within a few seconds. Others that follow the lifetime of their tokens notice within 15 minutes. An application that does neither may keep someone signed in until its own session ends. Getting the access back does not bring old sign-ins back.
 
-**Signing out** of an application that supports it also ends the session here. Other open applications are not told.
+**Signing out** of an application that supports it also ends the session here, and the other way round: signing out here, or ending a session under "Where you are signed in", ends the sign-ins to all applications that were opened from it. A session here that times out ends nothing else.
+
+**Sign-out notices.** An application can learn at once that a sign-in has ended, if it supports OpenID Connect Back-Channel Logout. Enter its back-channel logout URL as the address for sign-out notices. This server must be able to reach that address, and with https it must trust the certificate. In Docker it can be an internal one, such as `http://wiki:8080/backchannel-logout`. A notice that does not arrive is sent again for about 40 minutes. The log of this server then says what went wrong.
 
 **Signing keys** are replaced every 90 days, and applications find the new one by themselves. If someone may have read a key, replace them all at once. People may have to sign in to their applications again:
 
 ```bash
 docker compose exec db psql -U idm -c "delete from signing_keys"
 ```
+
+### Set up an application without the web interface
+
+If you start an application together with this server, for example in one Compose file, both can get the same ID and secret from `.env`. Nobody has to copy them then. Add these to the environment of `app`:
+
+```yaml
+IDM_APPLICATIONS_0_ID: wiki
+IDM_APPLICATIONS_0_SECRET: ${WIKI_SECRET}   # at least 32 characters, from: openssl rand -hex 32
+IDM_APPLICATIONS_0_NAME: Wiki
+IDM_APPLICATIONS_0_SIGN_IN_ADDRESSES: https://wiki.example.com/callback
+IDM_APPLICATIONS_0_EVERYONE: "true"
+```
+
+| Value | Meaning |
+|---|---|
+| `ID`, `NAME`, `SIGN_IN_ADDRESSES` | Required. Several addresses need commas between them. With an empty `ID`, the application is left out. |
+| `SECRET` | Required, except for the kind `browser` |
+| `KIND` | `web` (the default), `browser` or `service`. A service has no addresses. |
+| `SIGN_OUT_ADDRESSES`, `SIGN_OUT_NOTICE_ADDRESS`, `HOME_ADDRESS` | Optional. The last one is the address to open. |
+| `EVERYONE` | `true` opens it to everyone when it is created. After that, you choose in the web interface who may open it. |
+
+A second application has the number 1, and so on. The server creates them when it starts, and brings them up to date at every later start. If the settings are wrong, it does not start, and the log says why. Without its settings, an application stays, and you can change or delete it in the web interface.
 
 To try it without a real application, run the sample in [e2e/sample-app.mjs](e2e/sample-app.mjs).
 

@@ -8,12 +8,14 @@ import idm.common.Checks
 import idm.common.Conflict
 import idm.common.ErrorBody
 import idm.common.Invalid
+import idm.common.randomToken
 import idm.directory.Account
 import idm.directory.AccountStatus
 import idm.directory.UserStore
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
@@ -62,16 +64,21 @@ fun Account.toCurrentUser() = CurrentUser(
     mustChangePassword, mustAddSecondFactor,
 )
 
+/** People signed out in these browsers. See [BrowserSessions.browser]. */
+data class SignedOut(val browsers: List<String>)
+
 /** Starts and ends browser sessions. */
 @Component
-class BrowserSessions {
+class BrowserSessions(private val events: ApplicationEventPublisher) {
     private val contexts = HttpSessionSecurityContextRepository()
 
     fun start(account: Account, request: HttpServletRequest, response: HttpServletResponse) {
+        val browser = browser(account, request) ?: randomToken()
         // A brand-new session, so an ID planted before sign-in is worthless afterwards.
         request.getSession(false)?.invalidate()
         val session = request.getSession(true)
         // So that people recognise their sessions. See MySessions.
+        session.setAttribute(BROWSER, "${account.id} $browser")
         session.setAttribute(IP, request.remoteAddr)
         session.setAttribute(USER_AGENT, request.getHeader("User-Agent")?.take(500))
         confirm(request)
@@ -93,8 +100,10 @@ class BrowserSessions {
 
     /** Remembers that the password was right, until the second factor follows. This is not a signed-in session. */
     fun hold(account: Account, request: HttpServletRequest) {
+        val browser = request.getSession(false)?.getAttribute(BROWSER)
         end(request)
         val session = request.getSession(true)
+        session.setAttribute(BROWSER, browser)
         session.maxInactiveInterval = HOLD_SECONDS
         session.setAttribute(HELD, SessionPrincipal(account.id, account.authVersion))
         session.setAttribute(HELD_AT, System.currentTimeMillis())
@@ -121,12 +130,33 @@ class BrowserSessions {
     fun provedAt(request: HttpServletRequest): Instant =
         Instant.ofEpochMilli(request.session.getAttribute(PROVED_AT) as? Long ?: request.session.creationTime)
 
+    /**
+     * Names the person's sign-in in this browser, for the applications opened from it. It stays the same when they
+     * sign in again on top, so that signing out later ends all of them.
+     */
+    fun browser(account: Account, request: HttpServletRequest): String? =
+        (request.getSession(false)?.getAttribute(BROWSER) as? String)?.let(::split)?.takeIf { (owner, _) -> owner == account.id.toString() }?.second
+
+    /** Ends the session because the person wants it. Applications opened from it then end theirs. */
+    fun signOut(request: HttpServletRequest) {
+        val browser = browserIn(request.getSession(false)?.getAttribute(BROWSER))
+        end(request)
+        signedOut(listOfNotNull(browser))
+    }
+
+    fun signedOut(browsers: List<String>) = events.publishEvent(SignedOut(browsers))
+
+    /** Only ends the session here, such as when it is too old. */
     fun end(request: HttpServletRequest) {
         request.getSession(false)?.invalidate()
         SecurityContextHolder.clearContext()
     }
 
     companion object {
+        const val BROWSER = "browser"
+        fun browserIn(attribute: Any?): String? = (attribute as? String)?.let(::split)?.second
+        private fun split(attribute: String) = attribute.substringBefore(' ') to attribute.substringAfter(' ')
+
         const val IP = "ip"
         const val USER_AGENT = "userAgent"
         const val PROVED_AT = "provedAt"
@@ -361,7 +391,7 @@ class SessionController(
     fun signOut(request: HttpServletRequest) {
         val actor = SecurityContextHolder.getContext().authentication?.principal as? Actor
         if (actor != null) audit.record(actor, "session.sign_out", AuditTarget("user", actor.id, actor.username))
-        sessions.end(request)
+        sessions.signOut(request)
     }
 
     @PostMapping("/me/password")

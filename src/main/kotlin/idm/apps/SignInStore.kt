@@ -4,10 +4,10 @@ import com.nimbusds.jose.jwk.source.JWKSource
 import com.nimbusds.jose.proc.SecurityContext
 import idm.audit.Audit
 import idm.audit.AuditTarget
+import idm.auth.BrowserSessions
 import idm.auth.asActor
 import idm.common.sha256
 import idm.directory.Account
-import idm.directory.AccountStatus
 import idm.directory.UserStore
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -41,15 +41,18 @@ import java.util.UUID
 object AppUser {
     private const val AUTH_VERSION = "authVersion"
     private const val SIGNED_IN_AT = "signedInAt"
+    private const val BROWSER = "browser"
 
-    fun of(account: Account, signedInAt: Instant): Authentication =
+    /** [browser] names the sign-in here. See [BrowserSessions.browser]. */
+    fun of(account: Account, signedInAt: Instant, browser: String?): Authentication =
         UsernamePasswordAuthenticationToken.authenticated(account.id.toString(), null, emptyList()).apply {
-            details = linkedMapOf(AUTH_VERSION to account.authVersion.toString(), SIGNED_IN_AT to signedInAt.epochSecond.toString())
+            details = linkedMapOf(AUTH_VERSION to account.authVersion.toString(), SIGNED_IN_AT to signedInAt.epochSecond.toString(), BROWSER to browser.orEmpty())
         }
 
     fun id(user: Authentication): UUID = UUID.fromString(user.name)
     fun authVersion(user: Authentication): Int = detail(user, AUTH_VERSION).toInt()
     fun signedInAt(user: Authentication): Instant = Instant.ofEpochSecond(detail(user, SIGNED_IN_AT).toLong())
+    fun browser(user: Authentication): String? = detail(user, BROWSER).ifEmpty { null }
 
     private fun detail(user: Authentication, name: String) = (user.details as Map<*, *>)[name] as String
 }
@@ -57,7 +60,7 @@ object AppUser {
 /**
  * Keeps the codes and tokens of applications. The library's own store does the work, with two additions:
  * - Codes and tokens are stored as hashes, so a copy of the database does not open any application.
- * - Each use checks the account again. Disabling or resetting it, or closing the application to it, ends its access.
+ * - Each use checks the account again. Disabling or resetting it, or closing the application to it, ends its access. See [SignIns].
  */
 @Component
 class SignInStore(
@@ -68,6 +71,7 @@ class SignInStore(
     private val users: UserStore,
     private val applications: ApplicationStore,
     private val audit: Audit,
+    private val signIns: SignIns,
 ) : OAuth2AuthorizationService {
     private val library = JdbcOAuth2AuthorizationService(jdbc, clients)
 
@@ -79,7 +83,12 @@ class SignInStore(
         library.save(authorization.mapTokens { if (it.startsWith(HASHED)) it else hash(it) })
         val justSignedIn = authorization.authorizationGrantType == AuthorizationGrantType.AUTHORIZATION_CODE &&
             authorization.accessToken == null && authorization.getToken(OAuth2AuthorizationCode::class.java)?.isInvalidated == false
-        if (justSignedIn) recordSignIn(AppUser.id(authorization.user()!!), UUID.fromString(authorization.registeredClientId), allowed = true)
+        if (justSignedIn) {
+            val user = authorization.user()!!
+            val applicationId = UUID.fromString(authorization.registeredClientId)
+            signIns.began(authorization.id, applicationId, AppUser.id(user), AppUser.authVersion(user), AppUser.browser(user))
+            recordSignIn(AppUser.id(user), applicationId, allowed = true)
+        }
     }
 
     override fun remove(authorization: OAuth2Authorization) = library.remove(authorization)
@@ -91,11 +100,8 @@ class SignInStore(
         val hashed = hash(token)
         // The library goes on to use the token it asked for, so it gets that one back in its original form.
         val authorization = library.findByToken(hashed, tokenType) ?: return null
-        if (!stillAllowed(authorization)) {
-            // For good. Getting the access back later must not bring old tokens back.
-            library.remove(authorization)
-            return null
-        }
+        // A service has no person behind it.
+        if (authorization.user() != null && !signIns.goesOn(authorization.id)) return null
         return authorization.mapTokens { if (it == hashed) token else it }
     }
 
@@ -115,14 +121,6 @@ class SignInStore(
         idTokens.decode(token).getClaimAsString(SIGN_IN_ID)?.let(library::findById)?.takeIf { it.getToken(OidcIdToken::class.java) != null }
     } catch (_: JwtException) {
         null
-    }
-
-    private fun stillAllowed(authorization: OAuth2Authorization): Boolean {
-        // A service has no person behind it.
-        val user = authorization.user() ?: return true
-        val account = users.find(AppUser.id(user)) ?: return false
-        return account.status == AccountStatus.ACTIVE && account.isReady && account.authVersion == AppUser.authVersion(user) &&
-            applications.mayOpen(account.id, UUID.fromString(authorization.registeredClientId))
     }
 
     private fun OAuth2Authorization.user(): Authentication? = getAttribute(Principal::class.java.name)

@@ -1,5 +1,6 @@
 package idm
 
+import idm.apps.DeclaredApplication
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.boot.context.properties.ConfigurationPropertiesScan
@@ -23,9 +24,13 @@ data class IdmProperties(
     /** Encrypts secrets in the database. A copy of the database alone therefore does not reveal them. */
     val secretKey: String,
     val mail: MailProperties = MailProperties(),
+    /** Applications that are set up here instead of in the web interface. */
+    val applications: List<DeclaredApplication> = emptyList(),
 ) {
     init {
         require(secretKey.length >= 32) { "IDM_SECRET_KEY must be set to at least 32 random characters. Make one with: openssl rand -hex 32" }
+        val ids = applications.map { it.id }.filter { it.isNotBlank() }
+        require(ids.distinct().size == ids.size) { "${DeclaredApplication.SETTING} names the same ID twice" }
     }
 
     /** [publicUrl] as browsers write an origin: without a path, a final slash or a default port. */

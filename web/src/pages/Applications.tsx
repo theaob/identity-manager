@@ -135,7 +135,9 @@ interface SettingsText extends Omit<ApplicationSettings, 'redirectUris' | 'signO
   signOutUris: string
 }
 /** Only what can be changed. The server refuses anything else. */
-const settingsOf = ({ name, homeUrl, redirectUris, signOutUris, forEveryone, requirePkce }: ApplicationSettings) => ({ name, homeUrl, redirectUris, signOutUris, forEveryone, requirePkce })
+const settingsOf = ({ name, homeUrl, redirectUris, signOutUris, signOutNoticeUri, forEveryone, requirePkce }: ApplicationSettings) => ({
+  name, homeUrl, redirectUris, signOutUris, signOutNoticeUri, forEveryone, requirePkce,
+})
 const toSettings = (text: SettingsText): ApplicationSettings => ({ ...text, redirectUris: lines(text.redirectUris), signOutUris: lines(text.signOutUris) })
 
 function BasicFields({ kind, value, onChange, error }: { kind: ApplicationKind; value: SettingsText; onChange: (value: SettingsText) => void; error?: ApiError }) {
@@ -160,7 +162,25 @@ function BasicFields({ kind, value, onChange, error }: { kind: ApplicationKind; 
             error={error?.fields.homeUrl}
             autoComplete="off"
           />
+          <AddressesField
+            label="Sign-out addresses (optional)"
+            hint="Where the application may send people after they sign out. One in each line."
+            value={value.signOutUris}
+            onChange={(signOutUris) => onChange({ ...value, signOutUris })}
+            error={error?.fields.signOutUris}
+          />
         </>
+      )}
+      {kind === 'WEB' && (
+        <Field
+          label="Address for sign-out notices (optional)"
+          hint="Identity Manager tells the application here when someone’s sign-in ends. Its documentation calls this a back-channel logout URL."
+          type="url"
+          value={value.signOutNoticeUri}
+          onChange={(signOutNoticeUri) => onChange({ ...value, signOutNoticeUri })}
+          error={error?.fields.signOutNoticeUri}
+          autoComplete="off"
+        />
       )}
     </>
   )
@@ -168,7 +188,7 @@ function BasicFields({ kind, value, onChange, error }: { kind: ApplicationKind; 
 
 function NewApplicationDialog({ onCreated, onClose }: { onCreated: (result: ApplicationWithSecret) => void; onClose: () => void }) {
   const [kind, setKind] = useState<ApplicationKind>('WEB')
-  const [text, setText] = useState<SettingsText>({ name: '', homeUrl: '', redirectUris: '', signOutUris: '', forEveryone: false, requirePkce: true })
+  const [text, setText] = useState<SettingsText>({ name: '', homeUrl: '', redirectUris: '', signOutUris: '', signOutNoticeUri: '', forEveryone: false, requirePkce: true })
   const [groups, setGroups] = useState<GroupRef[]>([])
   const { busy, error, run } = useAction()
   const id = useId()
@@ -223,16 +243,7 @@ function EditApplicationDialog({ app, onSaved, onClose }: { app: Application; on
   return (
     <FormDialog title="Edit application" confirm="Save" busy={busy} onClose={onClose} onSubmit={() => run(save)}>
       <ErrorNotice error={error} />
-      <BasicFields kind={app.kind} value={text} onChange={setText} error={error} />
-      {app.kind !== 'SERVICE' && (
-        <AddressesField
-          label="Sign-out addresses (optional)"
-          hint="Where the application may send people after they sign out. One in each line."
-          value={text.signOutUris}
-          onChange={(signOutUris) => setText({ ...text, signOutUris })}
-          error={error?.fields.signOutUris}
-        />
-      )}
+      {!app.setBySettings && <BasicFields kind={app.kind} value={text} onChange={setText} error={error} />}
       {app.kind === 'WEB' && (
         <FormControl>
           <FormControlLabel control={<Switch checked={text.requirePkce} onChange={(e) => setText({ ...text, requirePkce: e.target.checked })} />} label="Require PKCE" />
@@ -312,21 +323,30 @@ export function ApplicationPage() {
       <PageTitle title={app.name}>
         {editable && (
           <>
-            <Button variant="outlined" onClick={() => setDialog('edit')}>
-              Edit
-            </Button>
-            {app.secretCreatedAt && (
+            {(!app.setBySettings || app.kind === 'WEB') && (
+              <Button variant="outlined" onClick={() => setDialog('edit')}>
+                Edit
+              </Button>
+            )}
+            {app.secretCreatedAt && !app.setBySettings && (
               <Button variant="outlined" onClick={() => setDialog('secret')}>
                 New secret
               </Button>
             )}
-            <Button variant="outlined" color="error" onClick={() => setDialog('delete')}>
-              Delete
-            </Button>
+            {!app.setBySettings && (
+              <Button variant="outlined" color="error" onClick={() => setDialog('delete')}>
+                Delete
+              </Button>
+            )}
           </>
         )}
       </PageTitle>
       <ErrorNotice error={error ?? change.error} />
+      {app.setBySettings && (
+        <Alert severity="info">
+          This application comes from the settings of the server (IDM_APPLICATIONS). {service ? 'It can only be changed there.' : 'Here you can change who can open it. Everything else is changed there.'}
+        </Alert>
+      )}
       {unprotected && <Alert severity="warning">A sign-in address starts with http, so others in the network could read the sign-in. Use https if the application offers it.</Alert>}
       <Columns>
         {!service && (
@@ -393,6 +413,7 @@ export function ApplicationPage() {
                   ['Address to open', app.homeUrl || '–'],
                   ['Sign-in addresses', addresses(app.redirectUris)],
                   ['Sign-out addresses', addresses(app.signOutUris)],
+                  ...(app.kind === 'WEB' ? [['Address for sign-out notices', app.signOutNoticeUri || '–'] satisfies [string, ReactNode]] : []),
                   ['PKCE', app.requirePkce ? 'Required' : 'Not required'],
                 ] satisfies [string, ReactNode][])),
             ['Secret', app.secretCreatedAt ? `Made ${formatTime(app.secretCreatedAt)}` : 'None'],
@@ -531,7 +552,7 @@ export function SignOutPage({ user, onSignOut }: { user?: CurrentUser; onSignOut
   }
   return (
     <EntryLayout title="Sign out?">
-      <Typography variant="body2">You are signed in as {user.displayName}. Other applications may keep you signed in until you sign out there.</Typography>
+      <Typography variant="body2">You are signed in as {user.displayName}. Some applications that you opened in this browser may keep you signed in for a while.</Typography>
       <Button variant="contained" onClick={onSignOut}>
         Sign out
       </Button>

@@ -72,6 +72,7 @@ export interface ApplicationSettings {
   homeUrl: string
   redirectUris: string[]
   signOutUris: string[]
+  signOutNoticeUri: string
   forEveryone: boolean
   requirePkce: boolean
 }
@@ -79,6 +80,7 @@ export interface Application extends ApplicationSettings {
   id: string
   kind: ApplicationKind
   clientId: string
+  setBySettings: boolean
   secretCreatedAt: string | null
   createdAt: string
   groups: GroupRef[]

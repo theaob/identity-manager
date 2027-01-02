@@ -3,13 +3,22 @@ package idm
 import com.nimbusds.jose.crypto.RSASSAVerifier
 import com.nimbusds.jose.jwk.JWKSet
 import com.nimbusds.jwt.SignedJWT
+import com.sun.net.httpserver.HttpServer
+import idm.apps.ApplicationKind
+import idm.apps.DeclaredApplication
+import idm.apps.DeclaredApplications
 import idm.apps.SignInStore
 import idm.apps.SigningKeys
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.context.properties.bind.Binder
+import org.springframework.core.env.StandardEnvironment
+import org.springframework.core.env.SystemEnvironmentPropertySource
 import org.springframework.transaction.support.TransactionTemplate
 import tools.jackson.databind.JsonNode
+import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -17,6 +26,8 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class ApplicationsTest : AppTest() {
@@ -27,18 +38,21 @@ class ApplicationsTest : AppTest() {
     lateinit var store: SignInStore
 
     @Autowired
+    lateinit var declared: DeclaredApplications
+
+    @Autowired
     lateinit var transaction: TransactionTemplate
 
     private class App(val id: String, val clientId: String, val secret: String?)
 
-    private fun app(kind: String = "WEB", groups: List<String> = emptyList(), everyone: Boolean = false, pkce: Boolean = true, redirect: String = CALLBACK): App {
+    private fun app(kind: String = "WEB", groups: List<String> = emptyList(), everyone: Boolean = false, pkce: Boolean = true, redirect: String = CALLBACK, noticesAt: String = ""): App {
         val created = owner.post(
             "/api/applications",
             mapOf(
                 "kind" to kind, "groupIds" to groups,
                 "settings" to mapOf(
                     "name" to "App ${counter.incrementAndGet()}", "homeUrl" to "https://app.example.test/", "redirectUris" to listOf(redirect),
-                    "signOutUris" to listOf(SIGNED_OUT), "forEveryone" to everyone, "requirePkce" to pkce,
+                    "signOutUris" to listOf(SIGNED_OUT), "signOutNoticeUri" to noticesAt, "forEveryone" to everyone, "requirePkce" to pkce,
                 ),
             ),
         )
@@ -477,6 +491,236 @@ class ApplicationsTest : AppTest() {
         assertThat(SignedJWT.parse(token()).header.keyID).isEqualTo(new)
     }
 
+    /** An application that hears about sign-outs. It answers with the [statuses] in turn, and keeps the last one. */
+    private inner class Listener(vararg statuses: Int) : AutoCloseable {
+        private val tokens = LinkedBlockingQueue<String>()
+        private val left = ArrayDeque(statuses.toList())
+        private val server = HttpServer.create(InetSocketAddress("localhost", 0), 0)
+        val address = "http://localhost:${server.address.port}/signed-out"
+
+        init {
+            server.createContext("/signed-out") { exchange ->
+                val content = String(exchange.requestBody.readAllBytes())
+                val status = if (left.size > 1) left.removeFirst() else left.first()
+                exchange.sendResponseHeaders(if (exchange.requestMethod == "POST") status else 405, -1)
+                exchange.close()
+                tokens += content.removePrefix("logout_token=")
+            }
+            server.start()
+        }
+
+        fun next(): String = tokens.poll(8, TimeUnit.SECONDS) ?: error("no notice came")
+
+        /** The sign-ins that [count] notices are about. */
+        fun signIns(count: Int): Set<String> = List(count) { claims(next())["sid"].asString() }.toSet()
+        fun assertQuiet() = assertThat(tokens.poll(3, TimeUnit.SECONDS)).isNull()
+        override fun close() = server.stop(0)
+    }
+
+    private fun signInId(tokens: Reply) = claims(tokens.text("id_token"))["sid"].asString()
+
+    private fun signOutUrl(tokens: Reply) = "/connect/logout?" + encode(mapOf("id_token_hint" to tokens.text("id_token"), "post_logout_redirect_uri" to SIGNED_OUT))
+
+    @Test
+    fun `signing out ends what was opened in the same browser, and tells the applications`() = Listener(200).use { listener ->
+        val person = person()
+        val first = app(everyone = true, noticesAt = listener.address)
+        val second = app(everyone = true, noticesAt = listener.address)
+        val quiet = app(everyone = true)
+        val one = exchange(first, code(person.browser, first))
+        // Signing in again on top does not separate them.
+        person.browser.signIn(person.username, person.password)
+        val two = exchange(second, code(person.browser, second))
+        val three = exchange(quiet, code(person.browser, quiet))
+        val elsewhere = browser().also { it.signIn(person.username, person.password) }
+        val other = exchange(first, code(elsewhere, first))
+
+        assertThat(person.browser.get(signOutUrl(one)).location()).isEqualTo(SIGNED_OUT)
+        val notices = List(2) { SignedJWT.parse(listener.next()) }
+        val notice = notices.single { it.jwtClaimsSet.audience == listOf(first.clientId) }
+        assertThat(notice.header.type.type).isEqualTo("logout+jwt")
+        val about = claims(notice.serialize())
+        assertThat(about["iss"].asString()).isEqualTo("https://id.example.test")
+        assertThat(about["sub"].asString()).isEqualTo(person.id)
+        assertThat(about["sid"].asString()).isEqualTo(signInId(one))
+        assertThat(about["events"].toString()).isEqualTo("""{"http://schemas.openid.net/event/backchannel-logout":{}}""")
+        assertThat(about["exp"].asLong() - about["iat"].asLong()).isEqualTo(120)
+        assertThat(about["jti"].asString()).isNotEmpty()
+        assertThat(about.has("nonce")).isFalse()
+        assertThat(claims(notices.single { it !== notice }.serialize())["sid"].asString()).isEqualTo(signInId(two))
+        listener.assertQuiet()
+
+        assertThat(refresh(first, one.text("refresh_token")).status).isEqualTo(400)
+        assertThat(refresh(second, two.text("refresh_token")).status).isEqualTo(400)
+        assertThat(refresh(quiet, three.text("refresh_token")).status).isEqualTo(400)
+        assertThat(userInfo(two.text("access_token")).status).isEqualTo(401)
+        assertThat(refresh(first, other.text("refresh_token")).status).describedAs("another browser").isEqualTo(200)
+        assertThat(person.browser.get(signOutUrl(two)).location()).describedAs("signing out there as well still leads back").isEqualTo(SIGNED_OUT)
+    }
+
+    @Test
+    fun `every way to sign out here reaches the applications`() = Listener(204).use { listener ->
+        val app = app(everyone = true, noticesAt = listener.address)
+        val person = person()
+        val left = exchange(app, code(person.browser, app))
+        person.browser.delete("/api/session")
+        assertThat(listener.signIns(1)).containsExactly(signInId(left))
+
+        // From the list of sessions
+        val lost = browser().also { it.signIn(person.username, person.password) }
+        val there = exchange(app, code(lost, app))
+        person.browser.signIn(person.username, person.password)
+        val here = exchange(app, code(person.browser, app))
+        assertThat(person.browser.delete("/api/me/sessions").status).isEqualTo(204)
+        assertThat(listener.signIns(1)).containsExactly(signInId(there))
+
+        // From the application, after the session here has timed out
+        db.sql("delete from spring_session where principal_name = :id").param("id", person.id).update()
+        listener.assertQuiet()
+        assertThat(refresh(app, here.text("refresh_token")).status).describedAs("a timeout here ends nothing there").isEqualTo(200)
+        assertThat(person.browser.get(signOutUrl(here)).location()).isEqualTo(SIGNED_OUT)
+        assertThat(listener.signIns(1)).containsExactly(signInId(here))
+    }
+
+    @Test
+    fun `losing access tells the application, and getting it back does not undo that`() = Listener(200).use { listener ->
+        fun signedIn(app: App, person: Person) = exchange(app, code(person.browser, app))
+        val person = person()
+        val stays = person()
+        val parent = group(stays)
+        val child = group(person)
+        owner.put("/api/groups/$parent/groups/$child")
+        val app = app(groups = listOf(parent), noticesAt = listener.address)
+        val kept = signedIn(app, stays)
+
+        val viaGroup = signedIn(app, person)
+        owner.delete("/api/groups/$parent/groups/$child")
+        assertThat(listener.signIns(1)).containsExactly(signInId(viaGroup))
+        owner.put("/api/groups/$parent/groups/$child")
+        assertThat(refresh(app, viaGroup.text("refresh_token")).status).isEqualTo(400)
+
+        val viaRole = signedIn(app, person)
+        owner.put("/api/users/${person.id}/roles", mapOf("roles" to listOf("AUDITOR")))
+        assertThat(listener.signIns(1)).describedAs("has no second factor yet").containsExactly(signInId(viaRole))
+        owner.put("/api/users/${person.id}/roles", mapOf("roles" to emptyList<String>()))
+
+        val both = setOf(signInId(signedIn(app, person)), signInId(signedIn(app, person)))
+        owner.post("/api/users/${person.id}/disable")
+        assertThat(listener.signIns(2)).isEqualTo(both)
+
+        listener.assertQuiet()
+        assertThat(refresh(app, kept.text("refresh_token")).status).isEqualTo(200)
+    }
+
+    @Test
+    fun `a notice that does not arrive is sent again, but not forever`() = Listener(500, 302, 200).use { listener ->
+        val person = person()
+        val app = app(everyone = true, noticesAt = listener.address)
+        val got = exchange(app, code(person.browser, app))
+        fun waiting() = db.sql("select attempts from sign_out_notices where sign_in_id = :id").param("id", signInId(got)).query(Int::class.java).list()
+        fun hurry(attempts: Int) = db.sql("update sign_out_notices set due_at = now(), attempts = :attempts where sign_in_id = :id")
+            .param("attempts", attempts).param("id", signInId(got)).update()
+        fun settle(expected: List<Int>) {
+            repeat(50) { if (waiting() != expected) Thread.sleep(100) }
+            assertThat(waiting()).isEqualTo(expected)
+        }
+        person.browser.delete("/api/session")
+        val first = claims(listener.next())
+        listener.assertQuiet()
+        settle(listOf(1))
+        hurry(1)
+        assertThat(claims(listener.next())["jti"]).describedAs("each one is new").isNotEqualTo(first["jti"])
+        settle(listOf(2))
+        hurry(2)
+        listener.next()
+        settle(emptyList())
+
+        Listener(500).use { broken ->
+            val other = app(everyone = true, noticesAt = broken.address)
+            person.browser.signIn(person.username, person.password)
+            val id = signInId(exchange(other, code(person.browser, other)))
+            person.browser.delete("/api/session")
+            broken.next()
+            db.sql("update sign_out_notices set due_at = now(), attempts = 4 where sign_in_id = :id").param("id", id).update()
+            broken.next()
+            repeat(50) { if (db.sql("select count(*) from sign_out_notices where sign_in_id = :id").param("id", id).query(Int::class.java).single() > 0) Thread.sleep(100) }
+            assertThat(db.sql("select count(*) from sign_out_notices where sign_in_id = :id").param("id", id).query(Int::class.java).single()).isZero()
+        }
+    }
+
+    @Test
+    fun `an application from the settings works without the web interface`() {
+        val person = person()
+        val app = App(owner.get("/api/applications?q=Declared").text("0.id"), "declared", "declared-".repeat(4))
+        assertThat(exchange(app, code(person.browser, app)).status).isEqualTo(200)
+
+        val now = owner.get("/api/applications/${app.id}")
+        assertThat(now["setBySettings"].asBoolean()).isTrue()
+        assertThat(now.content).doesNotContain(app.secret)
+        val settings = mapOf("name" to "Declared", "homeUrl" to "", "redirectUris" to listOf(CALLBACK), "forEveryone" to false)
+        assertThat(owner.put("/api/applications/${app.id}", settings + ("name" to "Other")).text("code")).isEqualTo("set_by_settings")
+        assertThat(owner.post("/api/applications/${app.id}/secret").text("code")).isEqualTo("set_by_settings")
+        assertThat(owner.delete("/api/applications/${app.id}").text("code")).isEqualTo("set_by_settings")
+
+        // Who may open it is up to the web interface, also after the next start.
+        assertThat(owner.put("/api/applications/${app.id}", settings).status).isEqualTo(200)
+        val declaration = DeclaredApplication(id = "declared", secret = app.secret!!, name = "Declared", signInAddresses = listOf(CALLBACK), everyone = true)
+        declared.apply(declaration)
+        assertThat(owner.get("/api/applications/${app.id}")["forEveryone"].asBoolean()).isFalse()
+        owner.put("/api/applications/${app.id}", settings + ("forEveryone" to true))
+    }
+
+    @Test
+    fun `settings bring applications up to date at the next start`() {
+        fun start(change: DeclaredApplication.() -> DeclaredApplication) =
+            declared.apply(DeclaredApplication(id = "turning", secret = "a".repeat(32), name = "Turning", signInAddresses = listOf(CALLBACK), everyone = true).change())
+        fun stored() = owner.get("/api/applications?q=Turning")["0"]
+        fun history() = owner.get("/api/audit?target=${stored()["id"].asString()}")["items"].toList().map { it["action"].asString() }
+        start { this }
+        start { this }
+        assertThat(history()).containsExactly("application.created")
+
+        val person = person()
+        val signedIn = App(stored()["id"].asString(), "turning", "a".repeat(32)).let { exchange(it, code(person.browser, it)) }
+        start { copy(secret = "b".repeat(32), signOutAddresses = listOf(SIGNED_OUT), signOutNoticeAddress = "http://users:8094/out", homeAddress = "https://app.example.test/") }
+        assertThat(history()).containsExactly("application.secret_replaced", "application.updated", "application.sign_in", "application.created")
+        assertThat(stored()["signOutNoticeUri"].asString()).isEqualTo("http://users:8094/out")
+        val app = App(stored()["id"].asString(), "turning", "b".repeat(32))
+        assertThat(refresh(app, signedIn.text("refresh_token")).status).isEqualTo(200)
+        assertThat(refresh(App(app.id, app.clientId, "a".repeat(32)), signedIn.text("refresh_token")).status).isEqualTo(401)
+
+        declared.apply(DeclaredApplication(name = "Not in use"))
+        assertThat(owner.get("/api/applications?q=Not").body!!.size()).isZero()
+        assertThatThrownBy { start { copy(signInAddresses = listOf("nowhere")) } }.hasMessageContaining("\"turning\"").hasMessageContaining("SIGN_IN_ADDRESSES")
+        assertThatThrownBy { start { copy(kind = ApplicationKind.BROWSER, secret = "") } }.hasMessageContaining("already exists as WEB")
+        assertThatThrownBy { start { copy(id = "second") } }.hasMessageContaining("already called \"Turning\"")
+        assertThatThrownBy { start { copy(secret = "short") } }.hasMessageContaining("32 random characters")
+        assertThatThrownBy { start { copy(id = "a:b") } }.hasMessageContaining("letters, digits")
+        owner.delete("/api/applications/${app.id}")
+    }
+
+    @Test
+    fun `environment variables can describe an application`() {
+        val environment = StandardEnvironment()
+        val variables = mapOf(
+            "IDM_SECRET_KEY" to "x".repeat(32), "IDM_PUBLIC_URL" to "https://id.example.test",
+            "IDM_APPLICATIONS_0_ID" to "turna", "IDM_APPLICATIONS_0_SECRET" to "s".repeat(32), "IDM_APPLICATIONS_0_NAME" to "Turna",
+            "IDM_APPLICATIONS_0_HOME_ADDRESS" to "https://a.test/", "IDM_APPLICATIONS_0_SIGN_IN_ADDRESSES" to "https://a.test/in, https://b.test/in",
+            "IDM_APPLICATIONS_0_SIGN_OUT_ADDRESSES" to "https://a.test/", "IDM_APPLICATIONS_0_SIGN_OUT_NOTICE_ADDRESS" to "http://users:8094/out",
+            "IDM_APPLICATIONS_0_EVERYONE" to "true",
+            "IDM_APPLICATIONS_1_ID" to "", "IDM_APPLICATIONS_1_SECRET" to "", "IDM_APPLICATIONS_1_NAME" to "Later", "IDM_APPLICATIONS_1_KIND" to "service",
+        )
+        environment.propertySources.addFirst(SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, variables))
+        val found = Binder.get(environment).bind("idm", IdmProperties::class.java).get().applications
+        assertThat(found).containsExactly(
+            DeclaredApplication(
+                "turna", "s".repeat(32), "Turna", ApplicationKind.WEB, "https://a.test/", listOf("https://a.test/in", "https://b.test/in"),
+                listOf("https://a.test/"), "http://users:8094/out", true,
+            ),
+            DeclaredApplication(name = "Later", kind = ApplicationKind.SERVICE),
+        )
+    }
+
     @Test
     fun `the server describes itself`() {
         val about = browser().get("/.well-known/openid-configuration")
@@ -484,6 +728,7 @@ class ApplicationsTest : AppTest() {
         assertThat(about.text("token_endpoint")).isEqualTo("https://id.example.test/oauth2/token")
         assertThat(about["grant_types_supported"].toList().map { it.asString() }).containsExactly("authorization_code", "refresh_token", "client_credentials")
         assertThat(about["code_challenge_methods_supported"].toList().map { it.asString() }).containsExactly("S256")
+        assertThat(about["backchannel_logout_supported"].asBoolean() && about["backchannel_logout_session_supported"].asBoolean()).isTrue()
         assertThat(browser().get("/oauth2/nothing").status).isEqualTo(401)
     }
 

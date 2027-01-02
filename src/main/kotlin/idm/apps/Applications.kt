@@ -1,5 +1,6 @@
 package idm.apps
 
+import idm.IdmProperties
 import idm.audit.Audit
 import idm.audit.AuditTarget
 import idm.auth.Actor
@@ -47,13 +48,37 @@ data class Application(
     val homeUrl: String,
     val redirectUris: List<String>,
     val signOutUris: List<String>,
+    val signOutNoticeUri: String,
     val forEveryone: Boolean,
     val requirePkce: Boolean,
     val createdAt: Instant,
-)
+) {
+    fun target() = AuditTarget("application", id, name)
+
+    /** For the audit log: the old and the new value of everything that differs. */
+    fun changesTo(input: ApplicationInput): Map<String, List<String>> = buildMap {
+        fun compare(field: String, before: Any, after: Any) {
+            if (before != after) put(field, listOf(before.text(), after.text()))
+        }
+        compare("name", name, input.name)
+        compare("homeUrl", homeUrl, input.homeUrl)
+        compare("redirectUris", redirectUris, input.redirectUris)
+        compare("signOutUris", signOutUris, input.signOutUris)
+        compare("signOutNoticeUri", signOutNoticeUri, input.signOutNoticeUri)
+        compare("forEveryone", forEveryone, input.forEveryone)
+        compare("requirePkce", requirePkce, input.requirePkce)
+    }
+
+    private fun Any.text() = when (this) {
+        is List<*> -> joinToString(" ")
+        is Boolean -> if (this) "yes" else "no"
+        else -> toString()
+    }
+}
 
 /**
  * [forEveryone] opens the application to every account. Otherwise only its groups may open it.
+ * [signOutNoticeUri] is where the application wants to hear that a sign-in has ended. See [SignIns].
  * [requirePkce] can only be switched off for WEB applications, because their secret also protects the sign-in.
  */
 data class ApplicationInput(
@@ -61,12 +86,14 @@ data class ApplicationInput(
     val homeUrl: String = "",
     val redirectUris: List<String> = emptyList(),
     val signOutUris: List<String> = emptyList(),
+    val signOutNoticeUri: String = "",
     val forEveryone: Boolean = false,
     val requirePkce: Boolean = true,
 )
 
 data class NewApplication(val kind: ApplicationKind, val groupIds: Set<UUID> = emptySet(), val settings: ApplicationInput)
 
+/** [setBySettings] means that the server's settings name it, and that only they can change most of it. See [DeclaredApplications]. */
 data class ApplicationView(
     val id: UUID,
     val name: String,
@@ -76,9 +103,11 @@ data class ApplicationView(
     val homeUrl: String,
     val redirectUris: List<String>,
     val signOutUris: List<String>,
+    val signOutNoticeUri: String,
     val forEveryone: Boolean,
     val requirePkce: Boolean,
     val createdAt: Instant,
+    val setBySettings: Boolean,
     val groups: List<GroupRef>,
 )
 
@@ -118,12 +147,12 @@ class ApplicationStore(private val db: JdbcClient) {
         db.sql(
             """
             update applications set name = :name, home_url = :homeUrl, redirect_uris = :redirectUris::text[], sign_out_uris = :signOutUris::text[],
-                                    for_everyone = :forEveryone, require_pkce = :requirePkce, updated_at = now()
+                                    sign_out_notice_uri = :signOutNoticeUri, for_everyone = :forEveryone, require_pkce = :requirePkce, updated_at = now()
             where id = :id
             """,
         ).param("id", id).param("name", input.name).param("homeUrl", input.homeUrl)
             .param("redirectUris", input.redirectUris.toTypedArray()).param("signOutUris", input.signOutUris.toTypedArray())
-            .param("forEveryone", input.forEveryone).param("requirePkce", input.requirePkce).update()
+            .param("signOutNoticeUri", input.signOutNoticeUri).param("forEveryone", input.forEveryone).param("requirePkce", input.requirePkce).update()
     }
 
     fun setSecret(id: UUID, hash: String) {
@@ -186,6 +215,7 @@ class ApplicationStore(private val db: JdbcClient) {
         homeUrl = rs.getString("home_url"),
         redirectUris = (rs.getArray("redirect_uris").array as Array<String>).toList(),
         signOutUris = (rs.getArray("sign_out_uris").array as Array<String>).toList(),
+        signOutNoticeUri = rs.getString("sign_out_notice_uri"),
         forEveryone = rs.getBoolean("for_everyone"),
         requirePkce = rs.getBoolean("require_pkce"),
         createdAt = rs.getObject("created_at", OffsetDateTime::class.java).toInstant(),
@@ -202,7 +232,7 @@ class ApplicationStore(private val db: JdbcClient) {
 }
 
 @Service
-class Applications(private val store: ApplicationStore, private val db: JdbcClient, private val audit: Audit) {
+class Applications(private val store: ApplicationStore, private val db: JdbcClient, private val audit: Audit, private val properties: IdmProperties) {
 
     fun list(actor: Actor, text: String?): List<ApplicationView> {
         actor.require(Permission.READ_DIRECTORY)
@@ -230,17 +260,8 @@ class Applications(private val store: ApplicationStore, private val db: JdbcClie
         actor.require(Permission.MANAGE_APPLICATIONS)
         val application = find(id)
         val clean = clean(application.kind, input)
-        val changes = buildMap {
-            fun compare(field: String, before: Any, after: Any) {
-                if (before != after) put(field, listOf(before.text(), after.text()))
-            }
-            compare("name", application.name, clean.name)
-            compare("homeUrl", application.homeUrl, clean.homeUrl)
-            compare("redirectUris", application.redirectUris, clean.redirectUris)
-            compare("signOutUris", application.signOutUris, clean.signOutUris)
-            compare("forEveryone", application.forEveryone, clean.forEveryone)
-            compare("requirePkce", application.requirePkce, clean.requirePkce)
-        }
+        val changes = application.changesTo(clean)
+        if (changes.keys.any { it !in STILL_HERE }) onlyHere(application)
         if (changes.isNotEmpty()) {
             store.update(id, clean)
             audit.record(actor, "application.updated", application.target(), changes)
@@ -252,6 +273,7 @@ class Applications(private val store: ApplicationStore, private val db: JdbcClie
     fun delete(actor: Actor, id: UUID) {
         actor.require(Permission.MANAGE_APPLICATIONS)
         val application = find(id)
+        onlyHere(application)
         store.delete(id)
         audit.record(actor, "application.deleted", application.target())
     }
@@ -262,6 +284,7 @@ class Applications(private val store: ApplicationStore, private val db: JdbcClie
         actor.require(Permission.MANAGE_APPLICATIONS)
         val application = find(id)
         if (application.secretHash == null) throw Conflict("no_secret", "This application has no secret.")
+        onlyHere(application)
         val secret = randomToken()
         store.setSecret(id, sha256(secret))
         audit.record(actor, "application.secret_replaced", application.target())
@@ -293,17 +316,19 @@ class Applications(private val store: ApplicationStore, private val db: JdbcClie
         db.sql("select name from groups where id = :id").param("id", id).query(String::class.java).optional().orElseThrow { NotFound("The group") }
 
     private fun view(a: Application) = ApplicationView(
-        a.id, a.name, a.kind, a.clientId, a.secretCreatedAt, a.homeUrl, a.redirectUris, a.signOutUris, a.forEveryone, a.requirePkce, a.createdAt,
-        store.groups(a.id),
+        a.id, a.name, a.kind, a.clientId, a.secretCreatedAt, a.homeUrl, a.redirectUris, a.signOutUris, a.signOutNoticeUri,
+        a.forEveryone, a.requirePkce, a.createdAt, isSetBySettings(a), store.groups(a.id),
     )
 
-    private fun Any.text() = when (this) {
-        is List<*> -> joinToString(" ")
-        is Boolean -> if (this) "yes" else "no"
-        else -> toString()
+    private fun isSetBySettings(application: Application) = properties.applications.any { it.id == application.clientId }
+
+    /** The next start would undo the change. */
+    private fun onlyHere(application: Application) {
+        if (isSetBySettings(application)) throw Conflict("set_by_settings", "This comes from the settings of the server (${DeclaredApplication.SETTING}). Change it there, and start the server again.")
     }
 
-    private fun clean(kind: ApplicationKind, input: ApplicationInput): ApplicationInput {
+    /** Also used for the applications in the settings. */
+    fun clean(kind: ApplicationKind, input: ApplicationInput): ApplicationInput {
         val service = kind == ApplicationKind.SERVICE
         fun list(uris: List<String>) = if (service) emptyList() else uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val clean = ApplicationInput(
@@ -311,12 +336,14 @@ class Applications(private val store: ApplicationStore, private val db: JdbcClie
             homeUrl = if (service) "" else input.homeUrl.trim(),
             redirectUris = list(input.redirectUris),
             signOutUris = list(input.signOutUris),
+            signOutNoticeUri = if (kind == ApplicationKind.WEB) input.signOutNoticeUri.trim() else "",
             forEveryone = input.forEveryone && !service,
             requirePkce = input.requirePkce || kind != ApplicationKind.WEB,
         )
         val checks = Checks()
         checks.that(clean.name.length in 1..100 && clean.name.none { it.isISOControl() }, "name", "Enter a name of up to 100 characters.")
         checks.that(clean.homeUrl.isEmpty() || isWebAddress(clean.homeUrl), "homeUrl", "Enter a full address, such as https://wiki.example.com.")
+        checks.that(clean.signOutNoticeUri.isEmpty() || isWebAddress(clean.signOutNoticeUri), "signOutNoticeUri", "Enter a full address, such as https://wiki.example.com/signed-out.")
         checks.that(service || clean.redirectUris.isNotEmpty(), "redirectUris", "Enter at least one address. The application's documentation names it.")
         for ((field, uris) in listOf("redirectUris" to clean.redirectUris, "signOutUris" to clean.signOutUris)) {
             checks.that(uris.size <= 20, field, "Use at most 20 addresses.")
@@ -328,8 +355,6 @@ class Applications(private val store: ApplicationStore, private val db: JdbcClie
         return clean
     }
 
-    private fun Application.target() = AuditTarget("application", id, name)
-
     /** Names the application, so that people recognise it in its settings. The random part keeps every ID different. */
     private fun newClientId(name: String): String {
         val readable = Normalizer.normalize(name, Normalizer.Form.NFD).lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(30).trim('-')
@@ -337,6 +362,9 @@ class Applications(private val store: ApplicationStore, private val db: JdbcClie
     }
 
     companion object {
+        /** What the web interface decides even for applications from the settings. */
+        private val STILL_HERE = setOf("forEveryone", "requirePkce")
+
         fun isWebAddress(text: String): Boolean {
             val uri = parse(text) ?: return false
             return uri.scheme.lowercase() in setOf("http", "https") && uri.host != null && uri.userInfo == null

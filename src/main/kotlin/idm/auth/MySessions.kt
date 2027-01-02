@@ -38,6 +38,7 @@ class MySessions(
     private val users: UserStore,
     private val audit: Audit,
     private val properties: IdmProperties,
+    private val browsers: BrowserSessions,
 ) {
     fun list(actor: Actor, currentId: String): List<MySession> = active(actor).map {
         MySession(
@@ -56,6 +57,7 @@ class MySessions(
     private fun end(actor: Actor, sessions: List<Session>) {
         if (sessions.isEmpty()) return
         sessions.forEach { repository.deleteById(it.id) }
+        browsers.signedOut(sessions.mapNotNull { BrowserSessions.browserIn(it.getAttribute(BrowserSessions.BROWSER)) })
         audit.record(actor, "session.ended", AuditTarget("user", actor.id, actor.username), mapOf("count" to sessions.size))
     }
 
