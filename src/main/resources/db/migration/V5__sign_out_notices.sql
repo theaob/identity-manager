@@ -28,5 +28,12 @@ create table sign_out_notices (
 );
 create index sign_out_notices_due on sign_out_notices (due_at);
 
--- Sign-ins from before have no entry above, so people sign in to their applications once more.
+-- Browser sign-ins that were ended, for a while. A sign-in to an application that began at the same moment ends too.
+create table signed_out_browsers (
+    browser text primary key,
+    at      timestamptz not null default now()
+);
+
+-- Sessions and sign-ins from before do not know each other, so people sign in once more.
 delete from oauth2_authorization;
+delete from spring_session;

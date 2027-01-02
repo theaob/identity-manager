@@ -24,12 +24,12 @@ data class IdmProperties(
     /** Encrypts secrets in the database. A copy of the database alone therefore does not reveal them. */
     val secretKey: String,
     val mail: MailProperties = MailProperties(),
-    /** Applications that are set up here instead of in the web interface. */
-    val applications: List<DeclaredApplication> = emptyList(),
+    /** Applications that are set up here instead of in the web interface. The keys only keep them apart. */
+    val applications: Map<String, DeclaredApplication> = emptyMap(),
 ) {
     init {
         require(secretKey.length >= 32) { "IDM_SECRET_KEY must be set to at least 32 random characters. Make one with: openssl rand -hex 32" }
-        val ids = applications.map { it.id }.filter { it.isNotBlank() }
+        val ids = applications.values.map { it.id }.filter { it.isNotBlank() }
         require(ids.distinct().size == ids.size) { "${DeclaredApplication.SETTING} names the same ID twice" }
     }
 

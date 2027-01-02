@@ -37,11 +37,11 @@ class Database {
         registry.add("idm.mail.from") { "idm@example.test" }
         registry.add("idm.mail.security") { "none" }
         registry.add("idm.public-url") { "https://id.example.test/" }
-        registry.add("idm.applications[0].id") { "declared" }
-        registry.add("idm.applications[0].secret") { "declared-".repeat(4) }
-        registry.add("idm.applications[0].name") { "Declared" }
-        registry.add("idm.applications[0].sign-in-addresses") { "https://app.example.test/callback" }
-        registry.add("idm.applications[0].everyone") { true }
+        registry.add("idm.applications.first.id") { "declared" }
+        registry.add("idm.applications.first.secret") { "declared-".repeat(4) }
+        registry.add("idm.applications.first.name") { "Declared" }
+        registry.add("idm.applications.first.sign-in-addresses") { "https://app.example.test/callback" }
+        registry.add("idm.applications.first.everyone") { true }
         registry.add("idm.secret-key") { "only-for-tests-".repeat(3) }
     }
 }

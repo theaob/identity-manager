@@ -54,6 +54,13 @@ class MySessions(
 
     fun endOthers(actor: Actor, currentId: String) = end(actor, active(actor).filter { it.id != currentId })
 
+    /** Signs a person out in one browser, which may not be the one that the request came from. See [BrowserSessions.browser]. */
+    fun endBrowser(userId: String, browser: String) {
+        sessionsOf(userId).filter { BrowserSessions.browserIn(it.getAttribute(BrowserSessions.BROWSER)) == browser }
+            .forEach { repository.deleteById(it.id) }
+        browsers.signedOut(listOf(browser))
+    }
+
     private fun end(actor: Actor, sessions: List<Session>) {
         if (sessions.isEmpty()) return
         sessions.forEach { repository.deleteById(it.id) }
@@ -65,11 +72,17 @@ class MySessions(
     private fun active(actor: Actor): List<Session> {
         val account = users.find(actor.id) ?: return emptyList()
         val oldest = Instant.now().minus(properties.sessionMaxAge)
-        return repository.findByPrincipalName(actor.id.toString()).values.filter { session ->
+        return sessionsOf(actor.id.toString()).filter { session ->
             val principal = session.getAttribute<SecurityContext>(SPRING_SECURITY_CONTEXT_KEY)?.authentication?.principal as? SessionPrincipal
             principal?.authVersion == account.authVersion && !session.isExpired && session.creationTime > oldest
         }
     }
+
+    /**
+     * Loads each session by itself. The library reads all of a person's sessions in one query without an order,
+     * and when the rows of two sessions mix, parts of them are missing.
+     */
+    private fun sessionsOf(userId: String): List<Session> = repository.findByPrincipalName(userId).keys.mapNotNull(repository::findById)
 
     private fun publicId(id: String) =
         sha256(id).take(32)

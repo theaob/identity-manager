@@ -4,6 +4,7 @@ import idm.IdmProperties
 import idm.audit.Audit
 import idm.audit.AuditTarget
 import idm.auth.BrowserSessions
+import idm.auth.MySessions
 import idm.auth.SignedIn
 import idm.auth.asActor
 import idm.common.sha256
@@ -173,6 +174,7 @@ class SignInServer {
         applications: ApplicationStore,
         store: SignInStore,
         signIns: SignIns,
+        mySessions: MySessions,
         claims: Claims,
         users: UserStore,
         audit: Audit,
@@ -214,7 +216,7 @@ class SignInServer {
                     val returnToApplication = OidcLogoutAuthenticationSuccessHandler().apply { setLogoutHandler { _, _, _ -> } }
                     endpoint.logoutResponseHandler { request, response, result ->
                         result as OidcLogoutAuthenticationToken
-                        signOut(request, result, sessions, signIns, users, audit)
+                        signOut(request, result, sessions, mySessions, signIns, users, audit)
                         if (result.postLogoutRedirectUri.isNullOrEmpty()) response.sendRedirect("/sign-out")
                         else returnToApplication.onAuthenticationSuccess(request, response, result)
                     }
@@ -304,9 +306,9 @@ class SignInServer {
         response.sendRedirect(answer.build(true).toUriString())
     }
 
-    private fun signOut(request: HttpServletRequest, result: OidcLogoutAuthenticationToken, sessions: BrowserSessions, signIns: SignIns, users: UserStore, audit: Audit) {
-        // The session here may be over already, or a newer one. What came from the same sign-in as this application ends anyway.
-        result.idToken?.getClaimAsString(SignInStore.SIGN_IN_ID)?.let(signIns::browserOf)?.let { sessions.signedOut(listOf(it)) }
+    private fun signOut(request: HttpServletRequest, result: OidcLogoutAuthenticationToken, sessions: BrowserSessions, mySessions: MySessions, signIns: SignIns, users: UserStore, audit: Audit) {
+        // The browser may not have sent its session, or have a newer one. What the application means ends anyway.
+        result.idToken?.let { token -> token.getClaimAsString(SignInStore.SIGN_IN_ID)?.let(signIns::browserOf)?.let { mySessions.endBrowser(token.subject!!, it) } }
         if (!result.isPrincipalAuthenticated) return
         val account = users.find(AppUser.id(result.principal as Authentication)) ?: return
         audit.record(account.asActor(request.remoteAddr), "session.sign_out", AuditTarget("user", account.id, account.username))

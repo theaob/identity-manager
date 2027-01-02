@@ -73,9 +73,12 @@ class BrowserSessions(private val events: ApplicationEventPublisher) {
     private val contexts = HttpSessionSecurityContextRepository()
 
     fun start(account: Account, request: HttpServletRequest, response: HttpServletResponse) {
+        val before = request.getSession(false)?.getAttribute(BROWSER)
         val browser = browser(account, request) ?: randomToken()
         // A brand-new session, so an ID planted before sign-in is worthless afterwards.
         request.getSession(false)?.invalidate()
+        // Somebody else was signed in here until now, and could not end what they opened any more.
+        browserIn(before)?.takeIf { it != browser }?.let { signedOut(listOf(it)) }
         val session = request.getSession(true)
         // So that people recognise their sessions. See MySessions.
         session.setAttribute(BROWSER, "${account.id} $browser")

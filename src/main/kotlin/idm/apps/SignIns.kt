@@ -14,7 +14,6 @@ import org.springframework.http.MediaType
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
-import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -23,6 +22,9 @@ import java.time.Duration
 import java.time.Instant
 import java.util.Date
 import java.util.UUID
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Knows which sign-ins to applications still count. One ends for good when the person signs out here, or when the
@@ -46,6 +48,8 @@ class SignIns(private val db: JdbcClient, private val keys: SigningKeys, private
             values (:id, :applicationId, :userId, :authVersion, :browser::text) on conflict (id) do nothing
             """,
         ).param("id", id).param("applicationId", applicationId).param("userId", userId).param("authVersion", authVersion).param("browser", browser).update()
+        // The person may have signed out since the request came in. Either this sees it, or the sign-out sees the new entry.
+        db.sql("with ${endWhere("s.id = :id and s.browser in (select browser from signed_out_browsers)")}").param("id", id).update()
     }
 
     /** Checks the account and its access as they are now. */
@@ -61,6 +65,7 @@ class SignIns(private val db: JdbcClient, private val keys: SigningKeys, private
     @EventListener
     fun signedOut(event: SignedOut) {
         if (event.browsers.isEmpty()) return
+        event.browsers.forEach { db.sql("insert into signed_out_browsers (browser) values (:browser) on conflict do nothing").param("browser", it).update() }
         val told = db.sql("with ${endWhere("s.browser in (:browsers)")}").param("browsers", event.browsers).update()
         // An application may send the person straight back here, so it should know soon.
         if (told > 0) Thread.startVirtualThread(::deliver)
@@ -73,7 +78,7 @@ class SignIns(private val db: JdbcClient, private val keys: SigningKeys, private
         deliver()
     }
 
-    /** Ends one sign-in if it has lost its access, or all such sign-ins to applications that want to know. */
+    /** Ends one sign-in if it has lost its access, or all that have. */
     private fun endWithoutAccess(id: String?) {
         db.sql(
             """
@@ -93,7 +98,7 @@ class SignIns(private val db: JdbcClient, private val keys: SigningKeys, private
                 select p.id, p.auth_version, g.application_id from people p join member_of m on m.user_id = p.id join application_groups g on g.group_id = m.group_id
             ), ${endWhere(
                 """
-                (s.id = :id or :id::text is null and s.application_id in (select id from applications where sign_out_notice_uri <> ''))
+                (:id::text is null or s.id = :id)
                 and (s.user_id, s.auth_version, s.application_id) not in (select user_id, auth_version, application_id from allowed)
                 """,
             )}
@@ -117,7 +122,7 @@ class SignIns(private val db: JdbcClient, private val keys: SigningKeys, private
             update sign_out_notices n set attempts = n.attempts + 1, due_at = now() + interval '30 seconds' * power(4, least(n.attempts, 5))
             from applications a
             where a.id = n.application_id
-              and n.sign_in_id in (select sign_in_id from sign_out_notices where due_at <= now() order by due_at limit 50 for update skip locked)
+              and n.sign_in_id in (select sign_in_id from sign_out_notices where due_at <= now() and attempts < $ATTEMPTS order by due_at limit 50 for update skip locked)
             returning n.sign_in_id, n.user_id, n.attempts, a.client_id, a.name, a.sign_out_notice_uri
             """,
         ).query { rs, _ ->
@@ -141,15 +146,31 @@ class SignIns(private val db: JdbcClient, private val keys: SigningKeys, private
         db.sql("delete from sign_out_notices where sign_in_id = :id").param("id", notice.signInId).update()
     }
 
+    @Scheduled(fixedDelay = 3_600_000, initialDelay = 180_000)
+    fun removeOld() {
+        db.sql("delete from signed_out_browsers where at < now() - interval '1 day'").update()
+        // Only left over if the server stopped during the last attempt.
+        db.sql("delete from sign_out_notices where attempts >= $ATTEMPTS and due_at < now()").update()
+    }
+
     /** Returns what went wrong, or null. */
     private fun send(notice: Notice): String? = try {
-        val request = HttpRequest.newBuilder(URI(notice.address)).timeout(Duration.ofSeconds(10))
+        val request = HttpRequest.newBuilder(URI(notice.address))
             .header("Content-Type", MediaType.APPLICATION_FORM_URLENCODED_VALUE)
             .POST(HttpRequest.BodyPublishers.ofString("logout_token=" + token(notice))).build()
-        val status = http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()
-        if (status in 200..299) null else "it answered with $status"
-    } catch (e: IOException) {
-        e.message ?: e.javaClass.simpleName
+        // The timeout of the request itself would not cover an answer that never ends.
+        val answer = http.sendAsync(request, HttpResponse.BodyHandlers.discarding())
+        try {
+            val status = answer.get(10, TimeUnit.SECONDS).statusCode()
+            if (status in 200..299) null else "it answered with $status"
+        } finally {
+            answer.cancel(true)
+        }
+    } catch (_: TimeoutException) {
+        "it did not answer in time"
+    } catch (e: Exception) {
+        val cause = if (e is ExecutionException) e.cause ?: e else e
+        cause.message ?: cause.javaClass.simpleName
     }
 
     private fun token(notice: Notice): String {

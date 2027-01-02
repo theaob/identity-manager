@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component
 import org.springframework.transaction.support.TransactionTemplate
 
 /**
- * An application from the server's settings, `IDM_APPLICATIONS_0_ID` and so on. Both sides then know the ID and the
+ * An application from the server's settings, such as `IDM_APPLICATIONS_WIKI_ID`. Both sides then know the ID and the
  * secret from the start, and nobody has to copy them.
  */
 data class DeclaredApplication(
@@ -27,7 +27,7 @@ data class DeclaredApplication(
     val signOutAddresses: List<String> = emptyList(),
     val signOutNoticeAddress: String = "",
     /** Only counts when the application is new. After that, the web interface says who may open it. */
-    val everyone: Boolean = false,
+    val everyone: Boolean? = null,
 ) {
     init {
         if (id.isNotBlank()) {
@@ -54,7 +54,7 @@ class DeclaredApplications(
 ) : ApplicationRunner {
     private val log = LoggerFactory.getLogger(javaClass)
 
-    override fun run(args: ApplicationArguments) = properties.applications.forEach(::apply)
+    override fun run(args: ApplicationArguments) = properties.applications.values.forEach(::apply)
 
     fun apply(declared: DeclaredApplication) {
         if (declared.id.isBlank()) return
@@ -70,7 +70,7 @@ class DeclaredApplications(
                     declared.kind,
                     ApplicationInput(
                         declared.name, declared.homeAddress, declared.signInAddresses, declared.signOutAddresses, declared.signOutNoticeAddress,
-                        existing?.forEveryone ?: declared.everyone, existing?.requirePkce ?: true,
+                        existing?.forEveryone ?: (declared.everyone == true), existing?.requirePkce ?: true,
                     ),
                 )
                 val secretHash = declared.secret.ifEmpty { null }?.let(::sha256)

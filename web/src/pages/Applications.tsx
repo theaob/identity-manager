@@ -344,7 +344,7 @@ export function ApplicationPage() {
       <ErrorNotice error={error ?? change.error} />
       {app.setBySettings && (
         <Alert severity="info">
-          This application comes from the settings of the server (IDM_APPLICATIONS). {service ? 'It can only be changed there.' : 'Here you can change who can open it. Everything else is changed there.'}
+          This application comes from the settings of the server (IDM_APPLICATIONS). {service ? 'It can only be changed there.' : `Here you can change who can open it${app.kind === 'WEB' ? ' and whether PKCE is required' : ''}. Everything else is changed there.`}
         </Alert>
       )}
       {unprotected && <Alert severity="warning">A sign-in address starts with http, so others in the network could read the sign-in. Use https if the application offers it.</Alert>}

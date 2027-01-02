@@ -19,6 +19,7 @@ import org.springframework.core.env.SystemEnvironmentPropertySource
 import org.springframework.transaction.support.TransactionTemplate
 import tools.jackson.databind.JsonNode
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -449,7 +450,7 @@ class ApplicationsTest : AppTest() {
         assertThat(tokens(app, "grant_type" to "client_credentials").status).isEqualTo(401)
         assertThat(tokens(app, "grant_type" to "client_credentials", secret = replaced).status).isEqualTo(400)
 
-        for (bad in listOf("javascript:alert(1)", "https://*.example.test/", "https://a.test/#x", "wiki.example.test", "https://u@a.test/", "com.app:/x", "https://ü.test/", "https://a.test/?x[]=1")) {
+        for (bad in listOf("javascript:alert(1)", "https://*.example.test/", "https://a.test/#x", "wiki.example.test", "https://u@a.test/", "com.app:/x", "https://ü.test/", "https://a.test/?x[]=1", "https://a.test:99999/")) {
             assertThat(admin.put("/api/applications/$id", settings + ("redirectUris" to listOf(bad))).status).describedAs(bad).isEqualTo(422)
         }
         assertThat(admin.put("/api/applications/$id", settings + ("homeUrl" to "javascript:alert(1)")).status).isEqualTo(422)
@@ -517,12 +518,15 @@ class ApplicationsTest : AppTest() {
         override fun close() = server.stop(0)
     }
 
+    /** JUnit leaves out tests that return something, so this returns nothing. */
+    private fun listening(vararg statuses: Int, test: (Listener) -> Unit) = Listener(*statuses).use(test)
+
     private fun signInId(tokens: Reply) = claims(tokens.text("id_token"))["sid"].asString()
 
     private fun signOutUrl(tokens: Reply) = "/connect/logout?" + encode(mapOf("id_token_hint" to tokens.text("id_token"), "post_logout_redirect_uri" to SIGNED_OUT))
 
     @Test
-    fun `signing out ends what was opened in the same browser, and tells the applications`() = Listener(200).use { listener ->
+    fun `signing out ends what was opened in the same browser, and tells the applications`() = listening(200) { listener ->
         val person = person()
         val first = app(everyone = true, noticesAt = listener.address)
         val second = app(everyone = true, noticesAt = listener.address)
@@ -559,7 +563,7 @@ class ApplicationsTest : AppTest() {
     }
 
     @Test
-    fun `every way to sign out here reaches the applications`() = Listener(204).use { listener ->
+    fun `every way to sign out here reaches the applications`() = listening(204) { listener ->
         val app = app(everyone = true, noticesAt = listener.address)
         val person = person()
         val left = exchange(app, code(person.browser, app))
@@ -574,6 +578,32 @@ class ApplicationsTest : AppTest() {
         assertThat(person.browser.delete("/api/me/sessions").status).isEqualTo(204)
         assertThat(listener.signIns(1)).containsExactly(signInId(there))
 
+        // Even if the rows of several sessions are mixed in the database
+        val many = List(6) { browser().also { it.signIn(person.username, person.password) } }
+        val opened = many.map { signInId(exchange(app, code(it, app))) }
+        db.sql("create table shuffled as select * from spring_session_attributes order by attribute_name, random()").update()
+        db.sql("delete from spring_session_attributes").update()
+        db.sql("insert into spring_session_attributes select * from shuffled").update()
+        db.sql("drop table shuffled").update()
+        db.sql("analyze spring_session, spring_session_attributes").update() // So that it reads them in this order.
+        assertThat(person.browser.get("/api/me/sessions").body!!.size()).isEqualTo(7)
+        person.browser.delete("/api/me/sessions")
+        assertThat(listener.signIns(6)).isEqualTo(opened.toSet())
+
+        // By signing in on top as somebody else
+        val shared = browser().also { it.signIn(person.username, person.password) }
+        val forgotten = exchange(app, code(shared, app))
+        val next = person()
+        shared.signIn(next.username, next.password)
+        assertThat(listener.signIns(1)).containsExactly(signInId(forgotten))
+
+        // From the application, without the cookie of this browser
+        val posted = browser().also { it.signIn(person.username, person.password) }
+        val form = exchange(app, code(posted, app))
+        assertThat(browser().get(signOutUrl(form)).location()).isEqualTo(SIGNED_OUT)
+        assertThat(listener.signIns(1)).containsExactly(signInId(form))
+        assertThat(posted.get("/api/session")["user"].isNull).isTrue()
+
         // From the application, after the session here has timed out
         db.sql("delete from spring_session where principal_name = :id").param("id", person.id).update()
         listener.assertQuiet()
@@ -583,7 +613,7 @@ class ApplicationsTest : AppTest() {
     }
 
     @Test
-    fun `losing access tells the application, and getting it back does not undo that`() = Listener(200).use { listener ->
+    fun `losing access tells the application, and getting it back does not undo that`() = listening(200) { listener ->
         fun signedIn(app: App, person: Person) = exchange(app, code(person.browser, app))
         val person = person()
         val stays = person()
@@ -613,7 +643,52 @@ class ApplicationsTest : AppTest() {
     }
 
     @Test
-    fun `a notice that does not arrive is sent again, but not forever`() = Listener(500, 302, 200).use { listener ->
+    fun `access that comes back soon does not bring old sign-ins back`() {
+        val person = person()
+        val group = group(person)
+        val app = app(groups = listOf(group))
+        val got = exchange(app, code(person.browser, app))
+        owner.delete("/api/applications/${app.id}/groups/$group")
+        Thread.sleep(3_000) // Nobody uses the tokens in the meantime.
+        owner.put("/api/applications/${app.id}/groups/$group")
+        assertThat(refresh(app, got.text("refresh_token")).status).isEqualTo(400)
+    }
+
+    @Test
+    fun `nothing survives a sign-out at the same moment`() {
+        val person = person()
+        val app = app(everyone = true)
+        repeat(25) { round ->
+            val browser = browser().also { it.signIn(person.username, person.password) }
+            val opening = CompletableFuture.supplyAsync { browser.open(app).query("code") }
+            val leaving = CompletableFuture.supplyAsync { Thread.sleep(round % 10L); browser.delete("/api/session") }
+            leaving.join()
+            val code = opening.join() ?: return@repeat
+            assertThat(exchange(app, code).status).isEqualTo(400)
+        }
+    }
+
+    @Test
+    fun `an answer that never ends counts as none`() = ServerSocket(0).use<_, Unit> { server ->
+        Thread.startVirtualThread {
+            val open = mutableListOf<Any>()
+            while (!server.isClosed) runCatching {
+                val socket = server.accept().also(open::add)
+                socket.outputStream.write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n".toByteArray())
+            }
+        }
+        val person = person()
+        val app = app(everyone = true, noticesAt = "http://localhost:${server.localPort}/")
+        val id = signInId(exchange(app, code(person.browser, app)))
+        db.sql("insert into sign_out_notices (sign_in_id, application_id, user_id, attempts) values (:id, :app::uuid, :user::uuid, 4)")
+            .param("id", id).param("app", app.id).param("user", person.id).update()
+        fun waiting() = db.sql("select count(*) from sign_out_notices where sign_in_id = :id").param("id", id).query(Int::class.java).single()
+        repeat(160) { if (waiting() > 0) Thread.sleep(100) }
+        assertThat(waiting()).describedAs("given up").isZero()
+    }
+
+    @Test
+    fun `a notice that does not arrive is sent again, but not forever`() = listening(500, 302, 200) { listener ->
         val person = person()
         val app = app(everyone = true, noticesAt = listener.address)
         val got = exchange(app, code(person.browser, app))
@@ -704,15 +779,15 @@ class ApplicationsTest : AppTest() {
         val environment = StandardEnvironment()
         val variables = mapOf(
             "IDM_SECRET_KEY" to "x".repeat(32), "IDM_PUBLIC_URL" to "https://id.example.test",
-            "IDM_APPLICATIONS_0_ID" to "turna", "IDM_APPLICATIONS_0_SECRET" to "s".repeat(32), "IDM_APPLICATIONS_0_NAME" to "Turna",
-            "IDM_APPLICATIONS_0_HOME_ADDRESS" to "https://a.test/", "IDM_APPLICATIONS_0_SIGN_IN_ADDRESSES" to "https://a.test/in, https://b.test/in",
-            "IDM_APPLICATIONS_0_SIGN_OUT_ADDRESSES" to "https://a.test/", "IDM_APPLICATIONS_0_SIGN_OUT_NOTICE_ADDRESS" to "http://users:8094/out",
-            "IDM_APPLICATIONS_0_EVERYONE" to "true",
-            "IDM_APPLICATIONS_1_ID" to "", "IDM_APPLICATIONS_1_SECRET" to "", "IDM_APPLICATIONS_1_NAME" to "Later", "IDM_APPLICATIONS_1_KIND" to "service",
+            "IDM_APPLICATIONS_TURNA_ID" to "turna", "IDM_APPLICATIONS_TURNA_SECRET" to "s".repeat(32), "IDM_APPLICATIONS_TURNA_NAME" to "Turna",
+            "IDM_APPLICATIONS_TURNA_HOME_ADDRESS" to "https://a.test/", "IDM_APPLICATIONS_TURNA_SIGN_IN_ADDRESSES" to "https://a.test/in, https://b.test/in",
+            "IDM_APPLICATIONS_TURNA_SIGN_OUT_ADDRESSES" to "https://a.test/", "IDM_APPLICATIONS_TURNA_SIGN_OUT_NOTICE_ADDRESS" to "http://users:8094/out",
+            "IDM_APPLICATIONS_TURNA_EVERYONE" to "true",
+            "IDM_APPLICATIONS_7_ID" to "", "IDM_APPLICATIONS_7_SECRET" to "", "IDM_APPLICATIONS_7_NAME" to "Later", "IDM_APPLICATIONS_7_KIND" to "service", "IDM_APPLICATIONS_7_EVERYONE" to "",
         )
         environment.propertySources.addFirst(SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, variables))
-        val found = Binder.get(environment).bind("idm", IdmProperties::class.java).get().applications
-        assertThat(found).containsExactly(
+        val found = Binder.get(environment).bind("idm", IdmProperties::class.java).get().applications.values
+        assertThat(found).containsExactlyInAnyOrder(
             DeclaredApplication(
                 "turna", "s".repeat(32), "Turna", ApplicationKind.WEB, "https://a.test/", listOf("https://a.test/in", "https://b.test/in"),
                 listOf("https://a.test/"), "http://users:8094/out", true,

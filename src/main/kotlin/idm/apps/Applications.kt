@@ -320,7 +320,7 @@ class Applications(private val store: ApplicationStore, private val db: JdbcClie
         a.forEveryone, a.requirePkce, a.createdAt, isSetBySettings(a), store.groups(a.id),
     )
 
-    private fun isSetBySettings(application: Application) = properties.applications.any { it.id == application.clientId }
+    private fun isSetBySettings(application: Application) = properties.applications.values.any { it.id == application.clientId }
 
     /** The next start would undo the change. */
     private fun onlyHere(application: Application) {
@@ -367,7 +367,7 @@ class Applications(private val store: ApplicationStore, private val db: JdbcClie
 
         fun isWebAddress(text: String): Boolean {
             val uri = parse(text) ?: return false
-            return uri.scheme.lowercase() in setOf("http", "https") && uri.host != null && uri.userInfo == null
+            return uri.scheme.lowercase() in setOf("http", "https") && uri.host != null && uri.userInfo == null && uri.port <= 65535
         }
 
         /** Phones hand such an address to the app that claims it. The dot is what RFC 8252 asks for, and rules out "javascript:". */
